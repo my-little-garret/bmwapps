@@ -38,7 +38,7 @@
   "Search videos": "搜索视频",
   "The keyboard did not open:": "无法打开键盘：",
   "The MyTube service (driveview-d) is not running": "MyTube 服务（driveview-d）未运行",
-  "Install the MyTube service (driveview-d) from the MGU Store": "请通过 MGU Store 安装 MyTube 服务（driveview-d）",
+  "Install or update {tool} in MGU Store \u2192 {source}": "请在 MGU Store → {source} 安装或更新 {tool}",
   "Search:": "搜索：",
   "Error:": "错误：",
   "Paused:": "已暂停：",

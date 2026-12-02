@@ -56,7 +56,7 @@
   "Search videos": "동영상 검색",
   "The keyboard did not open:": "키보드를 열지 못했습니다:",
   "The MyTube service (driveview-d) is not running": "MyTube 서비스(driveview-d)가 실행되고 있지 않습니다",
-  "Install the MyTube service (driveview-d) from the MGU Store": "MGU Store에서 MyTube 서비스(driveview-d)를 설치하세요",
+  "Install or update {tool} in MGU Store \u2192 {source}": "MGU Store → {source}에서 {tool} 항목을 설치하거나 업데이트하세요.",
   "No answer from the MyTube service": "MyTube 서비스가 응답하지 않습니다",
   "Search:": "검색:",
   "Error:": "오류:",

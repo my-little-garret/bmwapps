@@ -118,7 +118,7 @@ about 1.1 GB an hour of 720p before). By [@7amoody1985](https://github.com/7amoo
 ## Updating yt-dlp
 
 `ytdlp.pyz` is built from the official yt-dlp zipapp of a pinned GitHub release
-(`https://github.com/yt-dlp/yt-dlp/releases`, Unlicense), checked by sha256; no yt-dlp code is kept here.
+([releases](https://github.com/yt-dlp/yt-dlp/releases), Unlicense) and checked by SHA-256. It retains one copy of each compiled Python 3.12 module, the EJS resources and the version metadata.
 
 1. Set `YTDLP_VERSION` and `YTDLP_SHA256` in `tools/build_pyz.sh` (the release's `SHA2-256SUMS`, file `yt-dlp`).
 2. `./build.sh` (rebuilds `build/ytdlp.pyz`, runs the tests, packs).

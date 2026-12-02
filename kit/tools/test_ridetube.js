@@ -1717,7 +1717,12 @@ async function wp5Frames(x) {
     assert.deepStrictEqual(texts.filter((t) => HK.indexOf(t) >= 0), HK, 'all 12 rows drawn, in the service\'s order');
     tgt('health:run').run();
     await until(() => d.cmds('health').length === 2, 2000, 'Run again asks again');
+    d.send({ ev: 'health', key: 'node22', ok: false, text: 'missing' });
+    d.send({ ev: 'health', key: 'python', ok: false, text: 'missing' });
     d.send({ ev: 'health', done: true });
+    await sleep(100); await drawn();
+    assert.ok(texts.includes('Install or update jap-node22 in MGU Store → JustAnotherPU/mgu-apps'), 'Node.js installation instructions');
+    assert.ok(texts.includes('Install or update mgu-python in MGU Store → robertnisipeanu/mgu-store'), 'Python installation instructions');
     console.log('ok   WP5 health check page: rows ok / failed, Run again');
     // the resume notice: a video the service resumes at 12:34; Start over goes back to 0
     const q = d.cmds('search').slice(-1)[0].q;
@@ -1918,6 +1923,7 @@ async function wp7Frames(x) {
     const tgt = (k) => disp.pageTargets.find((t) => t.key === k);
     const set = hu.ctx.settings, ver = require('../../apps/driveview/app.json').version;
     speed(0);
+    d.send({ ev: 'hello', service: '0.5.0', caps: ['health', 'related', 'hist', 'remote', 'logs'] });
     d.send({ ev: 'state', state: 'idle' });
     d.send({ ev: 'auth', state: 'signed_in' });
     hu.handlers.BTN_HOME(); await sleep(300); await drawn();      // (an unchanged page redraws after 250 ms)
@@ -1930,7 +1936,7 @@ async function wp7Frames(x) {
     assert.deepStrictEqual([texts, d.cmds('hello').length], [before, nHello], 'English chosen: the same page, no hello');
     // Русский: hello again with ru / RU before the page's feed is asked again; the drawn page in Russian
     const n0 = d.got.length, hmi = {}, ot = hu.ui.text;
-    hu.ui.text = (n, t) => { hmi[n] = t; return ot.apply(hu.ui, arguments); };
+    hu.ui.text = (n, t) => { hmi[n] = t; return ot.call(hu.ui, n, t); };
     set.set('language', 'ru');
     await until(() => d.cmds('hello').length > nHello, 2000, 'hello again');
     assert.deepStrictEqual(d.cmds('hello').slice(-1)[0], { cmd: 'hello', app: ver, lang: 'ru', region: 'GB' }, 'hello: ru, the country still the car\'s (en_GB)');
@@ -2282,7 +2288,7 @@ async function offlineFrames(x) {
 
 async function wp12Frames(x) {
     const { hu, d, disp, speed, car } = x;
-    d.send({ ev: 'hello', service: '0.5.8', caps: ['health', 'related', 'hist', 'remote', 'loop'] });   // (wp9Frames' caps) and loop: the knob reaches Repeat
+    d.send({ ev: 'hello', service: '0.5.8', caps: ['health', 'related', 'hist', 'remote', 'loop', 'logs'] });
     let K = 5000;
     const ccu = (o) => disp._ccu(Object.assign({ frontRotaryEncoderOperation: K, frontRotaryEncoderPushButton: 0, frontRotaryEncoderDeflection: 0 }, o));
     const settle = async () => { await hu.loopFn(); await sleep(5); await hu.loopFn(); };
@@ -2372,7 +2378,7 @@ async function wp12Frames(x) {
       assert.ok(tile, 'the pointer landed on a video: ' + fk);
       { const RP = require(path.join(hu.kitDir, 'record')).Recorder.prototype, seen = [], os = RP.strokeRoundRect; RP.strokeRoundRect = function (x, y, w, h, r, lw, c) { seen.push([w, lw, c]); return os.apply(this, arguments); };
         disp._focus(null); await settle(); disp._focus(at); await sleep(300); await settle(); RP.strokeRoundRect = os;
-        assert.ok(seen.some(([w, lw, c]) => c === '#8ebeff' && lw === 3 && w > 300), 'the selected tile: a light blue frame'); }
+        assert.ok(seen.some(([w, lw, c]) => c === '#ffc2bb' && lw === 3 && w > 300), 'the selected tile: a light coral frame'); }
       const nPlay = d.cmds('play').length;
       await one(300, 300); lift();
       await until(() => d.cmds('play').length > nPlay, 2000, 'a tap on the pad plays the video under the pointer');

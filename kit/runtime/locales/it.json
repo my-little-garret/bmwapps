@@ -55,7 +55,7 @@
   "Search videos": "Cerca video",
   "The keyboard did not open:": "La tastiera non si è aperta:",
   "The MyTube service (driveview-d) is not running": "Il servizio MyTube (driveview-d) non è attivo",
-  "Install the MyTube service (driveview-d) from the MGU Store": "Installa il servizio MyTube (driveview-d) dal MGU Store",
+  "Install or update {tool} in MGU Store \u2192 {source}": "Installa o aggiorna {tool} in MGU Store → {source}",
   "No answer from the MyTube service": "Nessuna risposta dal servizio MyTube",
   "Search:": "Cerca:",
   "Error:": "Errore:",

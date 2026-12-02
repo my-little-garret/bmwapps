@@ -24,9 +24,9 @@ MyTube에서 재사용하는 구현은 GPL-3.0-or-later인 RideTube 소스와 �
 
 ## 차량용 재생 도구의 구성
 
-[`component.json`](../native/driveview-d/component.json)은 패키지에 들어가는 파일과 정확한 의존성을 선언합니다. `prebuilt/ytdec`와 `prebuilt/ytdlp.pyz`는 RideTube 공개 서비스 패키지에서 검증한 파일입니다. `ytdec`는 디버그 정보만 제거했으며 로드 세그먼트의 코드·데이터와 동적 라이브러리 목록은 원본과 대조했습니다. `ytdlp.pyz`는 원본과 동일합니다. 디코더의 대응 소스는 [native/ytdec](../native/ytdec/)에, yt-dlp 패키지 생성 방식과 출처는 [빌드 스크립트](../native/driveview-d/tools/build_pyz.sh) 및 [서드파티 고지](../THIRD_PARTY_LICENSES)에 있습니다.
+[`component.json`](../native/driveview-d/component.json)은 패키지에 들어가는 파일과 의존성을 선언합니다. `prebuilt/ytdec`는 RideTube 공개 서비스 패키지에서 디버그 정보만 제거한 파일입니다. 로드 세그먼트의 코드·데이터와 동적 라이브러리 목록은 원본과 대조했습니다. `prebuilt/ytdlp.pyz`는 공식 yt-dlp zipapp에서 Python 3.12용으로 사전 컴파일한 모듈, EJS 리소스와 버전 정보를 묶은 파일입니다. 디코더의 대응 소스는 [native/ytdec](../native/ytdec/)에, yt-dlp 생성 방식과 출처는 [빌드 스크립트](../native/driveview-d/tools/build_pyz.sh) 및 [서드파티 고지](../THIRD_PARTY_LICENSES)에 있습니다.
 
 | 파일 | SHA-256 |
 | --- | --- |
 | `ytdec` | `89924002d833f3e97dc255e8a7060974a05a5218ef3ad4a1071938017785684f` |
-| `ytdlp.pyz` | `d645ae58dbc58013a1b697f0cc81d1dbbdb35f6a0e0270b7e69b851fc559d525` |
+| `ytdlp.pyz` | `d271213d98ebc50e3dc3f3c6435a36ac053800760998b31dc9e66b75eccaa0cf` |

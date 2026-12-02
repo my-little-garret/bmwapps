@@ -18,7 +18,7 @@ module.exports = function healthPage(o) {
     // "... unknown" (e.g. the socket lock before that package lands): not a failure, a grey dash
     const unknown = (r) => !r.ok && (r.hint || /\bunknown\b/i.test(r.text));   // (hint: a suggestion, not a failure)
     const mark = (cv, x, y, ok, unk) => {
-        cv.circle(x, y, 15, ok ? GREEN : unk ? GREY : C.red);
+        cv.circle(x, y, 15, ok ? GREEN : unk ? GREY : C.accent);
         if (ok) cv.polyline([[x - 7, y], [x - 2, y + 6], [x + 8, y - 6]], 4, '#ffffff');
         else if (unk) cv.line(x - 7, y, x + 7, y, 4, '#ffffff');
         else { cv.line(x - 6, y - 6, x + 6, y + 6, 4, '#ffffff'); cv.line(x - 6, y + 6, x + 6, y - 6, 4, '#ffffff'); }
@@ -28,6 +28,12 @@ module.exports = function healthPage(o) {
         if (!model.connected) return say(cv, o.OFF, o.OFF2);
         const h = model.health || { items: [], loading: false };
         const items = h.items.slice();
+        const failing = (key) => items.some((row) => row.key === key && !row.ok && !unknown(row));
+        const repairs = [];
+        if (failing('node22')) repairs.push('jap-node22');
+        if (failing('python')) repairs.push('mgu-python');
+        else if (items.some((row) => row.key === 'ytdlp' && !row.ok && /^yt-dlp does not load/.test(row.text))) repairs.push('driveview-d');
+        if (o.controllerMissing()) repairs.push('mgu-inputgate');
         // the app's own row, full screen only: can it use the screen's left edge (o.edge: true, false, null = not full screen)
         const edge = o.edge ? o.edge() : null;
         if (edge !== null && (items.length || h.error)) items.push(edge ? { key: 'width', ok: true, text: t("Taps reach the screen's left edge") }
@@ -39,7 +45,8 @@ module.exports = function healthPage(o) {
         const tw = cv.text(t('Health check'), X0, TOP + 44, 30, '#ffffff', LITB);
         cv.text(fit(cv, head, 22, 700, LIT), X0 + tw + 18, TOP + 44, 22, bad ? '#ff8f8f' : C.dim, LIT);
         // the rows: one column, two when they do not fit (the rest counted)
-        const y0 = TOP + 92, pitch = 46, btnH = 76, perCol = Math.max(1, Math.floor((bottom - y0 - btnH - 30) / pitch));
+        const y0 = TOP + 92 + repairs.length * 32, pitch = 46, btnH = 76, perCol = Math.max(1, Math.floor((bottom - y0 - btnH - 30) / pitch));
+        repairs.forEach((tool, i) => cv.text(fit(cv, o.installTool(tool), 23, W - X0 - 42, LIT), X0, TOP + 82 + i * 32, 23, C.amber, LIT));
         const cols = rows.length > perCol ? 2 : 1, colW = Math.floor((W - X0 - 40) / cols) - 20, room = perCol * cols;
         rows.slice(0, room).forEach((r, i) => {
             const x = X0 + Math.floor(i / perCol) * (colW + 20), y = y0 + (i % perCol) * pitch;
@@ -53,8 +60,8 @@ module.exports = function healthPage(o) {
         if (!cv.own) return cv.text(t('To run it again, press Health check in the menu again'), X0, by + 48, 24, C.dim, LIT);
         if (h.loading) return undefined;
         const label = rows.length || h.error ? t('Run again') : t('Run the check'), bw = Math.max(300, cv.textWidth(label, 30, LITB) + 80), f = o.focus() === 'health:run';
-        cv.roundRect(X0, by, bw, btnH, 38, f ? '#ffffff' : C.red);
-        cv.text(label, X0 + bw / 2, by + 49, 30, f ? '#0f0f0f' : '#ffffff', { literal: true, font: 'bold', align: 'center' });
+        cv.roundRect(X0, by, bw, btnH, 38, f ? '#ffffff' : C.accent);
+        cv.text(label, X0 + bw / 2, by + 49, 30, '#180f10', { literal: true, font: 'bold', align: 'center' });
         cv.target(X0, by, bw, btnH, () => model.runHealth(), 'health:run', 38);
         return undefined;
     };

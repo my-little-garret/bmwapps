@@ -98,6 +98,14 @@ const TABS = ['home', 'subs', 'wl', 'pl'];
 const NAMES = { home: 'Home', subs: 'Subscriptions', wl: 'Watch later', pl: 'Playlists', list: 'Playlist', results: 'Results', hist: 'History', health: 'Health check', remote: 'Phone remote', library: 'Library' };
 const FEED_MS = 15000;                                   // a feed with no answer by then is an error on screen
 const SIGNIN_URL = 'https://www.google.com/device';
+const TOOL_SOURCES = {
+    'driveview-d': 'my-little-garret/mytube',
+    'jap-node22': 'JustAnotherPU/mgu-apps',
+    'mgu-python': 'robertnisipeanu/mgu-store',
+    'mgu-render': 'robertnisipeanu/mgu-store',
+    'mgu-inputgate': 'cauliflowermossgrape/idrive7-apps',
+};
+const installTool = (tool) => whole('Install or update {tool} in MGU Store → {source}', { tool, source: TOOL_SOURCES[tool] });
 const APP_VERSION = String(mgu.SPEC.version).split('-')[0];   // (a localized build's "0.3.12-zh.cn.4": the release's)
 // hello's lang and region (YouTube's hl and gl) follow the car's iDrive language setting ("de_DE" -> de, DE;
 // "en_GB" -> en, GB): the country always, the language on Auto; a language picked by hand is that language.
@@ -288,7 +296,7 @@ mgu.run({
 
         function info() {
             let s;
-            if (!model.connected) s = translate('The MyTube service (driveview-d) is not running');
+            if (!model.connected) s = installTool('driveview-d');
             else if (model.searchError) s = translate('Search: ') + whole(model.searchError);
             else if (model.error) s = translate('Error: ') + whole(model.error);
             else if (model.active()) s = (model.state === 'preparing' ? message('Preparing {percent} %: ', { percent: Math.round(model.pct) }) : model.state === 'paused' ? translate('Paused: ') : translate('Playing: ')) + model.title;
@@ -861,7 +869,7 @@ mgu.run({
             return s.slice(0, lo).replace(/\s+$/, '') + '…';     // (no trimEnd on the unit's Node 8)
         };
         const LIT = { literal: true }, LITB = { literal: true, font: 'bold' };
-        const C = { bg: '#0d1118', rail: '#151e2a', edge: '#354457', card: '#1d2836', ph: '#232f40', text: '#f5f7fb', dim: '#b1becf', accent: '#ff795f', cyan: '#8ebeff', amber: '#ffd36b' };
+        const C = { bg: '#121214', rail: '#19191e', edge: '#34343c', card: '#25242a', ph: '#2d2c34', text: '#faf9fa', dim: '#bdbac3', accent: '#ff514d', focus: '#ffc2bb', cyan: '#8ebeff', amber: '#ffd36b' };
         const browsing = () => mode !== 'player';
 
         // thumbs: a pool of picture ids by video, least recently drawn reused (the renderer holds 64 pictures an app)
@@ -962,26 +970,32 @@ mgu.run({
             // above Search); under the HMI's tabs they start below them, as before
             const n = items.length, pitch = cv.own ? bottom / n : Math.min(100, (bottom - 156) / (n - 1));
             items.forEach(([m, name, glyph], i) => {
-                const cx = 62 + RX, cy = cv.own ? Math.round(pitch * (i + 0.5)) - 4 : 96 + Math.round(i * pitch), on = m === sel, bg = on ? '#314258' : C.rail, c = on ? C.text : C.dim;
-                if (on) { cv.roundRect(18 + RX, cy - 38, 90, Math.min(84, pitch), 16, bg); cv.roundRect(21 + RX, cy - 19, 5, 30, 2.5, C.accent); }
-                glyph(cv, cx, cy - 8, c, bg);
-                cv.text(fit(cv, translate(name === 'Subscriptions' ? 'Subs' : name === 'Watch later' && dict.Later ? 'Later' : name === 'Library' && dict.Lib ? 'Lib' : name), 18, 90, { literal: true, font: on ? 'bold' : 'label' }), cx, cy + 34, 18, c, { literal: true, align: 'center', font: on ? 'bold' : 'label' });
+                const cx = 62 + RX, cy = cv.own ? Math.round(pitch * (i + 0.5)) - 4 : 96 + Math.round(i * pitch), on = m === sel, bg = on ? '#382628' : C.rail;
+                if (on) { cv.roundRect(18 + RX, cy - 38, 90, Math.min(84, pitch), 18, bg); cv.roundRect(21 + RX, cy - 19, 5, 30, 2.5, C.accent); }
+                glyph(cv, cx, cy - 8, on ? C.accent : C.dim, bg);
+                cv.text(fit(cv, translate(name === 'Subscriptions' ? 'Subs' : name === 'Watch later' && dict.Later ? 'Later' : name === 'Library' && dict.Lib ? 'Lib' : name), 18, 90, { literal: true, font: on ? 'bold' : 'label' }), cx, cy + 34, 18, on ? C.text : C.dim, { literal: true, align: 'center', font: on ? 'bold' : 'label' });
                 const th = Math.min(84, Math.floor(pitch));     // (more entries: the targets as tall as the pitch, never overlapping)
                 if (cv.own) cv.target(16 + RX, cy + 4 - th / 2, 92, th, () => show(m === 'search' ? 'results' : m), 'rail:' + m, 16);
             });
         }
 
-        // the tile the controller or the touchpad's pointer is on: a lighter card in a white frame, seen at a glance
-        const focusCard = (cv, x, y) => { cv.roundRect(x - 10, y - 10, TW + 20, TILE_H + 16, 18, C.card); cv.strokeRoundRect(x - 10, y - 10, TW + 20, TILE_H + 16, 18, 3, C.cyan); };
+        const focusCard = (cv, x, y) => { cv.roundRect(x - 10, y - 10, TW + 20, TILE_H + 16, 18, C.card); cv.strokeRoundRect(x - 10, y - 10, TW + 20, TILE_H + 16, 18, 3, C.focus); };
         /* a tile: the 16:9 thumb, its length, two lines of title, the channel and the tile's meta (views, age) */
         function drawTile(cv, r, x, y, key) {
             const cur = r.id === model.id && model.active();
-            if (key === focusKey) focusCard(cv, x, y);
+            const selected = key === focusKey;
+            if (selected) focusCard(cv, x, y);
             const th = model.thumbs[r.id];
             if (!th) model.wantThumb(r.id);
             const pid = th && cv.place ? slot(r.id, th) : null;
             if (pid) cv.picture(pid, x, y, TW, TH, 12);
             else { cv.roundRect(x, y, TW, TH, 12, C.ph); cv.circle(x + TW / 2, y + TH / 2, 30, '#ffffff10'); tri(cv, x + TW / 2 + 2, y + TH / 2, 24, '#ffffff38'); }
+            if (selected && pid && !r.live && r.ready !== false) {
+                const cx = x + TW / 2, cy = y + TH / 2;
+                cv.circle(cx, cy, 27, '#151218d9');
+                cv.arc(cx, cy, 25, 27, 0, 360, C.focus);
+                tri(cv, cx + 2, cy, 24, C.text);
+            }
             const p = model.pos[r.id];   // watched (here, else on the account): a bar along the thumbnail's foot
             const frac = p ? (p.done ? 1 : Math.min(1, p.ms / p.total)) : r.watched_pct > 0 ? r.watched_pct / 100 : 0;
             if (frac > 0) {
@@ -1003,7 +1017,7 @@ mgu.run({
                 cv.strokeRoundRect(x - 2, y - 2, TW + 4, TH + 4, 14, 3, C.accent);
                 const pw = cv.textWidth(translate('NOW PLAYING'), 16, { literal: true, font: 'bold', spacing: 1 }) + 20;
                 cv.roundRect(x + 10, y + 10, pw, 28, 6, C.accent);
-                cv.text(translate('NOW PLAYING'), x + 20, y + 30, 16, '#ffffff', { literal: true, font: 'bold', spacing: 1 });
+                cv.text(translate('NOW PLAYING'), x + 20, y + 30, 16, '#180f10', { literal: true, font: 'bold', spacing: 1 });
             }
             const lines = wrap(cv, String(r.title || r.id));
             lines.forEach((l, k) => cv.text(l, x, y + TH + 32 + k * 30, 24, C.text, LITB));
@@ -1165,7 +1179,7 @@ mgu.run({
                 if (cv.own && shown && row.hs) {
                     if (off > 0) after.push(chevron(cv, X0 + 4, ty + TH / 2, -1, () => { st.off[ri] = Math.max(0, off - PER_ROW); dirty = true; }, letter + ':' + ri + ':<'));
                     if (off < max) {
-                        if (!FILL) after.push(() => { for (let k = 0; k < 6; k++) cv.fillRect(W - 108 + k * 16, ty - 10, 16, TILE_H + 16, [13, 17, 24, Math.round(255 * (0.3 + k * 0.14))]); });
+                        if (!FILL) after.push(() => { for (let k = 0; k < 6; k++) cv.fillRect(W - 108 + k * 16, ty - 10, 16, TILE_H + 16, [18, 18, 20, Math.round(255 * (0.3 + k * 0.14))]); });
                         after.push(chevron(cv, W - 48, ty + TH / 2, 1, () => { st.off[ri] = Math.min(max, off + PER_ROW); dirty = true; }, letter + ':' + ri + ':>'));
                     }
                 }
@@ -1234,8 +1248,10 @@ mgu.run({
             if (sub) cv.text(fit(cv, sub, 24, 1360, LIT), browsing() ? MID : W / 2, 336, 24, C.dim, { literal: true, align: 'center' });
         }
         let OFF = translate('The MyTube service (driveview-d) is not running');
-        let OFF2 = translate('Install the MyTube service (driveview-d) from the MGU Store');
-        PAGES.health = require('./health')({ model, say, fit, t: whole, message: whole, count, C, focus: () => focusKey, edge: () => (FILL ? RX === 0 : null), get X0() { return X0; }, get TOP() { return TOP; }, H, W, get OFF() { return OFF; }, get OFF2() { return OFF2; } });
+        let OFF2 = installTool('driveview-d');
+        const controllerMissing = () => { const renderer = gpu(); return !!(renderer && renderer.info && renderer.info.controller === false); };
+        PAGES.health = require('./health')({ model, say, fit, t: whole, message: whole, count, C, installTool, controllerMissing,
+            focus: () => focusKey, edge: () => (FILL ? RX === 0 : null), get X0() { return X0; }, get TOP() { return TOP; }, H, W, get OFF() { return OFF; }, get OFF2() { return OFF2; } });
         remote = require('./remote')({ model, send: (o) => ctl.send(o), changed, lang: getLanguage, say, fit, t: whole, message: whole, C, QR, focus: () => focusKey, get X0() { return X0; }, get TOP() { return TOP; }, H, W, get OFF() { return OFF; }, get OFF2() { return OFF2; } });
         PAGES.remote = remote.draw;
         // a phone action, as a tap: a search shows its results, a video plays (the picture only as the parked rule allows)
@@ -1445,7 +1461,8 @@ mgu.run({
             if (mid) {
                 if (model.state === 'paused') { cv.circle(cx, cy - 40, 46, '#000000a0'); tri(cv, cx + 4, cy - 40, 36, '#ffffff'); }
                 cv.text(fit(cv, mid, 34, 1500, LIT), W / 2, BOX.y + BOX.h / 2 + (model.state === 'paused' ? 50 : 12), 34, '#ffffff', { literal: true, align: 'center' });
-                if (offlineHint()) cv.text(fit(cv, offlineHint(), 26, 1500, LIT), W / 2, BOX.y + BOX.h / 2 + 56, 26, '#ffd27a', { literal: true, align: 'center' });
+                const help = playbackHint(model.active() && !noVideo() && (!cv.place || !gpu()));
+                if (help) cv.text(fit(cv, help, 24, 1500, LIT), W / 2, BOX.y + BOX.h / 2 + (model.state === 'paused' ? 88 : 56), 24, C.amber, { literal: true, align: 'center' });
             }
             // the progress bar at the bottom: the track, the part played, the scrubber; the times under it
             if (model.total > 0 && model.active() && model.state !== 'preparing') {
@@ -1471,7 +1488,15 @@ mgu.run({
             return model.can('download') && model.id ? k.slice(0, q).concat('ov:dl', k.slice(q)) : k;
         };
         // a play failed with no internet while downloads are on the car: where they are
-        const offlineHint = () => (model.state === 'error' && model.errorOffline && model.downloaded().length ? translate('Downloaded videos still play - Library') : null);
+        function playbackHint(missingRenderer) {
+            if (!model.connected) return OFF2;
+            if (model.state === 'error') {
+                const missing = /(?:\/var\/opt\/)(mgu-python|jap-node22)\/[^\n]*\bENOENT\b/.exec(model.error || '');
+                if (missing) return installTool(missing[1]);
+                if (model.errorOffline && model.downloaded().length) return translate('Downloaded videos still play - Library');
+            }
+            return missingRenderer ? installTool('mgu-render') : null;
+        }
         // podcast mode (driving): artwork, title, chapter, the bar with chapter ticks and skipped segments, controls
         // a glove can hit (-10 s, play/pause, +10 s (held: previous / next), Close), the next video, a skipped-sponsor notice
         function drawPodcast(cv, SW, SH, LX, tg, run, live) {
@@ -1684,10 +1709,10 @@ mgu.run({
             }
             // middle: -10 s, play / pause, +10 s (held: previous / next); preparing: the ring with the percentage
             let mid = null;
+            const up = upNext;
             if (!model.connected) mid = OFF;
             else if (model.state === 'error') mid = translate('Error: ') + (model.error ? whole(model.error) : translate('playback stopped'));
-            const up = upNext;
-            if (up) {
+            else if (up) {
                 mid = message('Up next in {seconds} s: {title}', { seconds: Math.max(1, Math.ceil((nextAt - Date.now()) / 1000)), title: up.title || up.id });
                 ctl('ov:play', cx, cy, 58, () => { nextAt = 1; }, (c) => tri(cv, cx + 5, cy, 46, c));
             } else if (!act && model.state !== 'error') mid = model.state === 'ended' ? translate('Finished') : translate('Pick a video on Home or Search');
@@ -1740,7 +1765,8 @@ mgu.run({
                 }
             }
             if (mid) cv.text(fit(cv, mid, 30, SW - 2 * LX, LIT), cx, model.state === 'preparing' || live || up || (model.state === 'error' && model.id) ? cy + 150 : cy + 10, 30, '#ffffff', { literal: true, align: 'center' });
-            if (mid && offlineHint()) cv.text(fit(cv, offlineHint(), 26, SW - 2 * LX, LIT), cx, model.id ? cy + 196 : cy + 56, 26, '#ffd27a', { literal: true, align: 'center' });
+            const help = mid && playbackHint(live && !gpu());
+            if (help) cv.text(fit(cv, help, 24, SW - 2 * LX, LIT), cx, model.id ? cy + 196 : cy + 56, 24, C.amber, { literal: true, align: 'center' });
             // bottom: the progress bar (the track, the part played, the scrubber) and the times; its target recorded
             // last (after Skip and Start over): the knob seeks there, so turning ends on it
             let barT = null;
@@ -2107,7 +2133,7 @@ mgu.run({
             log.info('language ' + lang + ', YouTube ' + hi.lang + (hi.region ? '-' + hi.region : ''));
             model.relang(hi);
             OFF = translate('The MyTube service (driveview-d) is not running');
-            OFF2 = translate('Install the MyTube service (driveview-d) from the MGU Store');
+            OFF2 = installTool('driveview-d');
             OFFLINE = translate('The video service is not reachable - check the car\'s internet connection');
             suggestions = SUGGEST.map(translate);
             showSlots();

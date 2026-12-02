@@ -1,8 +1,9 @@
 #!/bin/sh
 # Build build/ytdlp.pyz for the car's Python 3.12 (mgu-python, no lib-dynload) from the official yt-dlp
-# zipapp of a pinned GitHub release (checked by sha256); nothing of yt-dlp is kept in this repository.
-# The zipapp is pure Python: yt_dlp, yt_dlp_ejs and its __main__.py (python3 ytdlp.pyz runs yt-dlp). Its .py files are precompiled here (3.12 magic,
-# unchecked-hash, legacy layout) so zipimport never compiles on the car. certifi is not needed:
+# zipapp of a pinned GitHub release (checked by sha256).
+# Use only yt_dlp, yt_dlp_ejs and the entry point. Compile with Python 3.12 in legacy layout for zipimport.
+# Keep each compiled module once, along with data resources and the version source read by the updater.
+# certifi is not needed:
 # ytfetch.py points yt-dlp at the car's CA bundle.
 #
 # Update yt-dlp: 1. set YTDLP_VERSION and YTDLP_SHA256 below (the release's SHA2-256SUMS, file "yt-dlp")
@@ -51,11 +52,14 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
         dirs.sort()
         for f in sorted(files):
             p = os.path.join(d, f)
-            zi = zipfile.ZipInfo(os.path.relpath(p, root), when)
+            rel = os.path.relpath(p, root)
+            if rel != 'yt_dlp/version.py' and f.endswith('.py') and os.path.isfile(p + 'c'):
+                continue
+            zi = zipfile.ZipInfo(rel, when)
             zi.compress_type = zipfile.ZIP_DEFLATED
             zi.external_attr = 0o644 << 16
             with open(p, 'rb') as fh:
-                z.writestr(zi, fh.read())
+                z.writestr(zi, fh.read(), compresslevel=9)
 PY
 mv "$here/build/ytdlp.pyz.tmp" "$here/build/ytdlp.pyz"
 ls -l "$here/build/ytdlp.pyz"

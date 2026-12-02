@@ -55,7 +55,7 @@
   "Search videos": "Video's zoeken",
   "The keyboard did not open:": "Het toetsenbord ging niet open:",
   "The MyTube service (driveview-d) is not running": "De MyTube-service (driveview-d) draait niet",
-  "Install the MyTube service (driveview-d) from the MGU Store": "Installeer de MyTube-service (driveview-d) via de MGU Store",
+  "Install or update {tool} in MGU Store \u2192 {source}": "Installeer of update {tool} in MGU Store → {source}",
   "No answer from the MyTube service": "Geen antwoord van de MyTube-service",
   "Search:": "Zoeken:",
   "Error:": "Fout:",
