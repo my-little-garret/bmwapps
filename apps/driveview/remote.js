@@ -97,8 +97,8 @@ module.exports = function remotePage(o) {
         if (!cv.own) { cv.text(t('To switch it, press Phone remote in the menu again'), x, by + 48, 24, C.dim, LIT); return; }
         if (st.asking) return;
         const bw = Math.max(300, cv.textWidth(label, 30, LITB) + 80), f = o.focus() === 'remote:toggle';
-        cv.roundRect(x, by, bw, btnH, 38, f ? '#ffffff' : C.accent);
-        cv.text(label, x + bw / 2, by + 49, 30, f ? '#0f0f0f' : '#ffffff', { literal: true, font: 'bold', align: 'center' });
+        cv.roundRect(x, by, bw, btnH, 8, f ? C.focus : C.accent);
+        cv.text(label, x + bw / 2, by + 49, 30, C.ink, { literal: true, font: 'bold', align: 'center' });
         cv.target(x, by, bw, btnH, () => page.toggle(), 'remote:toggle', 38);
     }
     return page;

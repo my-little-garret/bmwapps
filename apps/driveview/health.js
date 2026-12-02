@@ -18,10 +18,10 @@ module.exports = function healthPage(o) {
     // "... unknown" (e.g. the socket lock before that package lands): not a failure, a grey dash
     const unknown = (r) => !r.ok && (r.hint || /\bunknown\b/i.test(r.text));   // (hint: a suggestion, not a failure)
     const mark = (cv, x, y, ok, unk) => {
-        cv.circle(x, y, 15, ok ? GREEN : unk ? GREY : C.accent);
-        if (ok) cv.polyline([[x - 7, y], [x - 2, y + 6], [x + 8, y - 6]], 4, '#ffffff');
+        cv.circle(x, y, 15, ok ? GREEN : unk ? GREY : C.amber);
+        if (ok) cv.polyline([[x - 7, y], [x - 2, y + 6], [x + 8, y - 6]], 4, C.ink);
         else if (unk) cv.line(x - 7, y, x + 7, y, 4, '#ffffff');
-        else { cv.line(x - 6, y - 6, x + 6, y + 6, 4, '#ffffff'); cv.line(x - 6, y + 6, x + 6, y - 6, 4, '#ffffff'); }
+        else { cv.line(x - 6, y - 6, x + 6, y + 6, 4, C.ink); cv.line(x - 6, y + 6, x + 6, y - 6, 4, C.ink); }
     };
     return function drawHealth(cv) {
         const X0 = o.X0, TOP = o.TOP;
@@ -60,8 +60,8 @@ module.exports = function healthPage(o) {
         if (!cv.own) return cv.text(t('To run it again, press Health check in the menu again'), X0, by + 48, 24, C.dim, LIT);
         if (h.loading) return undefined;
         const label = rows.length || h.error ? t('Run again') : t('Run the check'), bw = Math.max(300, cv.textWidth(label, 30, LITB) + 80), f = o.focus() === 'health:run';
-        cv.roundRect(X0, by, bw, btnH, 38, f ? '#ffffff' : C.accent);
-        cv.text(label, X0 + bw / 2, by + 49, 30, '#180f10', { literal: true, font: 'bold', align: 'center' });
+        cv.roundRect(X0, by, bw, btnH, 8, f ? C.focus : C.accent);
+        cv.text(label, X0 + bw / 2, by + 49, 30, C.ink, { literal: true, font: 'bold', align: 'center' });
         cv.target(X0, by, bw, btnH, () => model.runHealth(), 'health:run', 38);
         return undefined;
     };

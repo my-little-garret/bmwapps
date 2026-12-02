@@ -2376,9 +2376,10 @@ async function wp12Frames(x) {
       assert.strictEqual(t3().y, yC, 'the pointer moved: the page did not');
       const tile = /^tgt:[a-z]+:\d+:([A-Za-z0-9_-]{11})$/.exec(fk || '');
       assert.ok(tile, 'the pointer landed on a video: ' + fk);
-      { const RP = require(path.join(hu.kitDir, 'record')).Recorder.prototype, seen = [], os = RP.strokeRoundRect; RP.strokeRoundRect = function (x, y, w, h, r, lw, c) { seen.push([w, lw, c]); return os.apply(this, arguments); };
-        disp._focus(null); await settle(); disp._focus(at); await sleep(300); await settle(); RP.strokeRoundRect = os;
-        assert.ok(seen.some(([w, lw, c]) => c === '#ffc2bb' && lw === 3 && w > 300), 'the selected tile: a light coral frame'); }
+      { const RP = require(path.join(hu.kitDir, 'record')).Recorder.prototype, seen = [], line = RP.polyline;
+        RP.polyline = function (points, width, color) { seen.push({ points, width, color }); return line.apply(this, arguments); };
+        disp._focus(null); await settle(); disp._focus(at); await sleep(300); await settle(); RP.polyline = line;
+        assert.ok(seen.some(({points, width, color}) => color === '#c2ff72' && width === 3 && points.length === 7 && points[1][0] - points[0][0] > 300), 'the selected tile has a lime cut-corner frame'); }
       const nPlay = d.cmds('play').length;
       await one(300, 300); lift();
       await until(() => d.cmds('play').length > nPlay, 2000, 'a tap on the pad plays the video under the pointer');

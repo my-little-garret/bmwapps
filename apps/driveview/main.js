@@ -566,8 +566,8 @@ mgu.run({
             if (!r) return false;
             const pill = (tt, key, fn) => {
                 const w = cv.textWidth(tt, size, LITB) + h, f = focusKey === key;
-                cv.roundRect(x, y, w, h, h / 2, f ? '#ffffff' : '#3a3a3ae6');
-                cv.text(tt, x + h / 2, y + Math.round(h / 2 + size * 0.36), size, f ? '#0f0f0f' : '#ffffff', LITB);
+                cutPanel(cv, x, y, w, h, 10, f ? C.accent : C.overlay, f ? C.focus : C.violet);
+                cv.text(tt, x + h / 2, y + Math.round(h / 2 + size * 0.36), size, f ? C.ink : C.text, LITB);
                 tg(x, y, w, h, run(fn), key, h / 2);
                 x += w + Math.round(h / 3);
             };
@@ -869,8 +869,41 @@ mgu.run({
             return s.slice(0, lo).replace(/\s+$/, '') + '…';     // (no trimEnd on the unit's Node 8)
         };
         const LIT = { literal: true }, LITB = { literal: true, font: 'bold' };
-        const C = { bg: '#121214', rail: '#19191e', edge: '#34343c', card: '#25242a', ph: '#2d2c34', text: '#faf9fa', dim: '#bdbac3', accent: '#ff514d', focus: '#ffc2bb', cyan: '#8ebeff', amber: '#ffd36b' };
+        const C = {
+            bg: '#100d1b', rail: '#151020', grid: '#1b1429', edge: '#4b365f', card: '#1c142b',
+            ph: '#281b3b', text: '#f2ebff', dim: '#c1b3d4', accent: '#a4ff38', focus: '#c2ff72',
+            violet: '#aa81f5', cyan: '#8ebeff', amber: '#ffad43', ink: '#191227', overlay: '#211632',
+        };
         const browsing = () => mode !== 'player';
+
+        function cutPanel(cv, x, y, w, h, cut, fill, edge, weight) {
+            const right = x + w, bottom = y + h;
+            const a = [x, y], b = [right - cut, y], c = [right, y + cut];
+            const d = [right, bottom], e = [x + cut, bottom], f = [x, bottom - cut];
+            cv.fillRect(x + cut - 1, y, w - 2 * cut + 2, h, fill);
+            cv.quad([a, [x + cut, y], e, f], fill);
+            cv.quad([b, c, d, [right - cut, bottom]], fill);
+            cv.polyline([a, b, c, d, e, f, a], weight || 1, edge);
+        }
+        function hexPanel(cv, x, y, w, h, fill, edge) {
+            const flat = w * 0.62;
+            const a = [x - w, y], b = [x - flat, y - h], c = [x + flat, y - h];
+            const d = [x + w, y], e = [x + flat, y + h], f = [x - flat, y + h];
+            cv.fillRect(x - flat - 1, y - h, 2 * flat + 2, 2 * h, fill);
+            cv.quad([a, b, f, a], fill);
+            cv.quad([c, d, e, c], fill);
+            cv.polyline([a, b, c, d, e, f, a], 2, edge);
+        }
+        function drawTrack(cv, x, y, w, played) {
+            cv.fillRect(x, y, w, 6, '#59466c');
+            cv.fillRect(x, y, played, 6, C.accent);
+            for (let i = 1; i < 24; i++) cv.fillRect(x + w * i / 24, y, 2, 6, C.bg);
+        }
+        function drawBackdrop(cv) {
+            const bottom = H + (cv.own ? cv.extra : 0);
+            for (let x = X0; x < W; x += 64) cv.fillRect(x, TOP, 1, bottom - TOP, C.grid);
+            for (let y = TOP; y < bottom; y += 48) cv.fillRect(RAIL_W, y, W - RAIL_W, 1, C.grid);
+        }
 
         // thumbs: a pool of picture ids by video, least recently drawn reused (the renderer holds 64 pictures an app)
         const pool = new Map(), free = Array.from({ length: POOL }, (_, i) => POOL0 + i);
@@ -919,10 +952,18 @@ mgu.run({
         // Try again: a circle arrow (cv.arc's ring, its head at the top)
         const retryGlyph = (cv, cx, cy, r, c) => { cv.arc(cx, cy, r - 5, r, 40, 340, c); cv.quad([[cx - 4, cy - r - 9], [cx + 10, cy - r + 2], [cx - 4, cy - r + 12], [cx - 4, cy - r - 9]], c); };
         const logo = (cv, cx, cy, w) => {
-            cv.roundRect(cx - w / 2, cy - w * 0.42, w, w * 0.84, w * 0.20, C.rail);
-            cv.polyline([[cx - w * 0.30, cy + w * 0.23], [cx - w * 0.09, cy - w * 0.23], [cx + w * 0.07, cy - w * 0.23]], w * 0.075, C.cyan);
-            tri(cv, cx + w * 0.12, cy + w * 0.04, w * 0.39, C.accent);
+            hexPanel(cv, cx, cy, w / 2, w * 0.40, C.ph, C.accent);
+            cv.polyline([[cx - w * 0.29, cy + w * 0.20], [cx - w * 0.10, cy - w * 0.20], [cx + w * 0.04, cy - w * 0.20]], w * 0.075, C.violet);
+            tri(cv, cx + w * 0.13, cy + w * 0.03, w * 0.36, C.accent);
         };
+
+        function drawMasthead(cv) {
+            const y = TOP - 31;
+            logo(cv, X0 + 14, y + 9, 27);
+            cv.text('MYTUBE', X0 + 37, y + 16, 17, C.accent, { literal: true, font: 'bold', spacing: 2 });
+            cv.fillRect(RAIL_W, TOP - 7, W - RAIL_W - 17, 1, C.edge);
+            cv.fillRect(X0, TOP - 7, 104, 2, C.accent);
+        }
 
         // a playlist: three lines and a play mark (the rail's icon, a playlist tile's count)
         const listGlyph = (cv, x, y, s, c) => {
@@ -970,31 +1011,32 @@ mgu.run({
             // above Search); under the HMI's tabs they start below them, as before
             const n = items.length, pitch = cv.own ? bottom / n : Math.min(100, (bottom - 156) / (n - 1));
             items.forEach(([m, name, glyph], i) => {
-                const cx = 62 + RX, cy = cv.own ? Math.round(pitch * (i + 0.5)) - 4 : 96 + Math.round(i * pitch), on = m === sel, bg = on ? '#382628' : C.rail;
-                if (on) { cv.roundRect(18 + RX, cy - 38, 90, Math.min(84, pitch), 18, bg); cv.roundRect(21 + RX, cy - 19, 5, 30, 2.5, C.accent); }
-                glyph(cv, cx, cy - 8, on ? C.accent : C.dim, bg);
-                cv.text(fit(cv, translate(name === 'Subscriptions' ? 'Subs' : name === 'Watch later' && dict.Later ? 'Later' : name === 'Library' && dict.Lib ? 'Lib' : name), 18, 90, { literal: true, font: on ? 'bold' : 'label' }), cx, cy + 34, 18, on ? C.text : C.dim, { literal: true, align: 'center', font: on ? 'bold' : 'label' });
+                const cx = 62 + RX, cy = cv.own ? Math.round(pitch * (i + 0.5)) - 4 : 96 + Math.round(i * pitch), on = m === sel, bg = on ? C.accent : C.rail;
+                if (on) cutPanel(cv, 16 + RX, cy - 36, 92, Math.min(80, pitch), 12, bg, C.focus, 2);
+                glyph(cv, cx, cy - 8, on ? C.ink : C.dim, bg);
+                cv.text(fit(cv, translate(name === 'Subscriptions' ? 'Subs' : name === 'Watch later' && dict.Later ? 'Later' : name === 'Library' && dict.Lib ? 'Lib' : name), 18, 90, { literal: true, font: on ? 'bold' : 'label' }), cx, cy + 34, 18, on ? C.ink : C.dim, { literal: true, align: 'center', font: on ? 'bold' : 'label' });
                 const th = Math.min(84, Math.floor(pitch));     // (more entries: the targets as tall as the pitch, never overlapping)
                 if (cv.own) cv.target(16 + RX, cy + 4 - th / 2, 92, th, () => show(m === 'search' ? 'results' : m), 'rail:' + m, 16);
             });
         }
 
-        const focusCard = (cv, x, y) => { cv.roundRect(x - 10, y - 10, TW + 20, TILE_H + 16, 18, C.card); cv.strokeRoundRect(x - 10, y - 10, TW + 20, TILE_H + 16, 18, 3, C.focus); };
+        function tileCard(cv, x, y, selected) {
+            cutPanel(cv, x - 8, y - 8, TW + 16, TILE_H + 12, 14, selected ? C.ph : C.card, selected ? C.focus : C.edge, selected ? 3 : 1);
+        }
         /* a tile: the 16:9 thumb, its length, two lines of title, the channel and the tile's meta (views, age) */
         function drawTile(cv, r, x, y, key) {
             const cur = r.id === model.id && model.active();
             const selected = key === focusKey;
-            if (selected) focusCard(cv, x, y);
+            tileCard(cv, x, y, selected);
             const th = model.thumbs[r.id];
             if (!th) model.wantThumb(r.id);
             const pid = th && cv.place ? slot(r.id, th) : null;
-            if (pid) cv.picture(pid, x, y, TW, TH, 12);
-            else { cv.roundRect(x, y, TW, TH, 12, C.ph); cv.circle(x + TW / 2, y + TH / 2, 30, '#ffffff10'); tri(cv, x + TW / 2 + 2, y + TH / 2, 24, '#ffffff38'); }
+            if (pid) cv.picture(pid, x, y, TW, TH, 3);
+            else { cv.fillRect(x, y, TW, TH, C.rail); tri(cv, x + TW / 2 + 2, y + TH / 2, 24, C.violet); }
             if (selected && pid && !r.live && r.ready !== false) {
                 const cx = x + TW / 2, cy = y + TH / 2;
-                cv.circle(cx, cy, 27, '#151218d9');
-                cv.arc(cx, cy, 25, 27, 0, 360, C.focus);
-                tri(cv, cx + 2, cy, 24, C.text);
+                hexPanel(cv, cx, cy, 30, 24, C.overlay, C.accent);
+                tri(cv, cx + 2, cy, 24, C.accent);
             }
             const p = model.pos[r.id];   // watched (here, else on the account): a bar along the thumbnail's foot
             const frac = p ? (p.done ? 1 : Math.min(1, p.ms / p.total)) : r.watched_pct > 0 ? r.watched_pct / 100 : 0;
@@ -1017,7 +1059,7 @@ mgu.run({
                 cv.strokeRoundRect(x - 2, y - 2, TW + 4, TH + 4, 14, 3, C.accent);
                 const pw = cv.textWidth(translate('NOW PLAYING'), 16, { literal: true, font: 'bold', spacing: 1 }) + 20;
                 cv.roundRect(x + 10, y + 10, pw, 28, 6, C.accent);
-                cv.text(translate('NOW PLAYING'), x + 20, y + 30, 16, '#180f10', { literal: true, font: 'bold', spacing: 1 });
+                cv.text(translate('NOW PLAYING'), x + 20, y + 30, 16, C.ink, { literal: true, font: 'bold', spacing: 1 });
             }
             const lines = wrap(cv, String(r.title || r.id));
             lines.forEach((l, k) => cv.text(l, x, y + TH + 32 + k * 30, 24, C.text, LITB));
@@ -1043,14 +1085,14 @@ mgu.run({
 
         /* a playlist: its first video's picture (two edges behind it: a stack), the video count, its name, its meta */
         function drawPlTile(cv, r, x, y, key) {
-            if (key === focusKey) focusCard(cv, x, y);
+            tileCard(cv, x, y, key === focusKey);
             cv.roundRect(x + 28, y - 8, TW - 56, 12, 6, '#ffffff26');
             cv.roundRect(x + 14, y - 4, TW - 28, 12, 6, '#ffffff4d');
             const th = r.thumb ? model.thumbs[r.thumb] : null;
             if (r.thumb && !th) model.wantThumb(r.thumb);
             const pid = th && cv.place ? slot(r.thumb, th) : null;
-            if (pid) cv.picture(pid, x, y, TW, TH, 12);
-            else { cv.roundRect(x, y, TW, TH, 12, C.ph); listGlyph(cv, x + TW / 2, y + TH / 2, 60, '#ffffff38'); }
+            if (pid) cv.picture(pid, x, y, TW, TH, 3);
+            else { cv.fillRect(x, y, TW, TH, C.rail); listGlyph(cv, x + TW / 2, y + TH / 2, 60, C.violet); }
             const n = r.count === null || r.count === undefined ? translate('Playlist') : r.count === 0 ? translate('No videos') : count(r.count, '{count} video', '{count} videos');
             const nw = cv.textWidth(n, 20, LITB) + 52;
             cv.roundRect(x + TW - 8 - nw, y + TH - 36, nw, 28, 6, '#000000cc');
@@ -1065,7 +1107,7 @@ mgu.run({
         /* a channel: a round mark with its initial, its name, its @handle; or an action (r.act: Search channels, All) */
         const HUES = ['#c62828', '#ad1457', '#6a1b9a', '#283593', '#1565c0', '#00838f', '#2e7d32', '#9e9d24', '#ef6c00', '#4e342e'];
         function drawChan(cv, r, x, y, key) {
-            if (key === focusKey) focusCard(cv, x, y);
+            tileCard(cv, x, y, key === focusKey);
             const cx = x + TW / 2, cy = y + TH / 2, name = String(r.title || r.id);
             let h = 0;
             for (const ch of r.id) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
@@ -1128,8 +1170,9 @@ mgu.run({
         function chevron(cv, cx, cy, dir, run, key) {
             cv.target(cx - 32, cy - 32, 64, 64, run, key, 32);
             return () => {
-                cv.circle(cx, cy, 32, '#00000099'); cv.circle(cx, cy, 29, key === focusKey ? '#ffffff' : '#303030');
-                cv.polyline([[cx - 5 * dir, cy - 11], [cx + 6 * dir, cy], [cx - 5 * dir, cy + 11]], 4.5, key === focusKey ? '#0f0f0f' : '#ffffff');
+                const f = key === focusKey;
+                hexPanel(cv, cx, cy, 30, 27, f ? C.accent : C.overlay, f ? C.focus : C.violet);
+                cv.polyline([[cx - 5 * dir, cy - 11], [cx + 6 * dir, cy], [cx - 5 * dir, cy + 11]], 4.5, f ? C.ink : C.accent);
             };
         }
 
@@ -1169,7 +1212,7 @@ mgu.run({
             L.rows.forEach((row, ri) => {
                 const y = ys[ri], shown = vis[ri], n = row.items.length, ty = y + (row.title ? HEAD_H : 0);
                 if (row.title && shown) {
-                    cv.roundRect(X0 + 1, y + 13, 5, 24, 2.5, C.accent);
+                    cv.quad([[X0, y + 34], [X0 + 6, y + 12], [X0 + 12, y + 12], [X0 + 6, y + 34]], C.amber);
                     const tw = cv.text(fit(cv, row.title, 30, 1082, LITB), X0 + 17, y + 34, 30, C.text, LITB);
                     if (row.sub) cv.text(row.sub, X0 + tw + 35, y + 34, 22, C.dim, LIT);
                 }
@@ -1179,7 +1222,9 @@ mgu.run({
                 if (cv.own && shown && row.hs) {
                     if (off > 0) after.push(chevron(cv, X0 + 4, ty + TH / 2, -1, () => { st.off[ri] = Math.max(0, off - PER_ROW); dirty = true; }, letter + ':' + ri + ':<'));
                     if (off < max) {
-                        if (!FILL) after.push(() => { for (let k = 0; k < 6; k++) cv.fillRect(W - 108 + k * 16, ty - 10, 16, TILE_H + 16, [18, 18, 20, Math.round(255 * (0.3 + k * 0.14))]); });
+                        if (!FILL) after.push(() => {
+                            for (let k = 0; k < 6; k++) cv.fillRect(W - 108 + k * 16, ty - 10, 16, TILE_H + 16, [16, 13, 27, 76 + k * 35]);
+                        });
                         after.push(chevron(cv, W - 48, ty + TH / 2, 1, () => { st.off[ri] = Math.min(max, off + PER_ROW); dirty = true; }, letter + ':' + ri + ':>'));
                     }
                 }
@@ -1240,10 +1285,15 @@ mgu.run({
             // fill: the whole screen is the app's, so the page starts near the top and four tiles reach the right edge
             // (W - 16; a shelf's next arrow sits over the fourth tile); otherwise four tiles and the fifth peeking
             if (fill && !RX) { TOP = 12; TW = 342; TH = 192; PITCH = 368; } else if (RX) { TOP = 12; TW = 328; TH = 184; PITCH = 354; } else { TOP = 38; TW = 320; TH = 180; PITCH = 348; }
+            if (cv.own && FILL && browsing()) TOP += 36;
             TILE_H = TH + 98;
         }
         function say(cv, msg, sub) {
-            if (browsing()) logo(cv, MID, 200, 76);
+            if (browsing()) {
+                const panelW = Math.min(1390, W - RAIL_W - 36), warning = !model.connected;
+                cutPanel(cv, MID - panelW / 2, 143, panelW, sub ? 238 : 190, 21, C.card, warning ? C.amber : C.edge, 2);
+                logo(cv, MID, 200, 76);
+            }
             cv.text(fit(cv, msg, 34, 1360, LIT), browsing() ? MID : W / 2, 290, 34, '#ffffff', { literal: true, align: 'center' });
             if (sub) cv.text(fit(cv, sub, 24, 1360, LIT), browsing() ? MID : W / 2, 336, 24, C.dim, { literal: true, align: 'center' });
         }
@@ -1337,18 +1387,19 @@ mgu.run({
             const code = { literal: true, font: 'bold', spacing: 6 }, cwid = cv.textWidth(a.code, 54, code), hint = translate('Scan the code, or go to ') + url.replace(/^https:\/\/(www\.)?/, '');
             const side = (q.length + 8) * 8, textW = Math.max(cwid + 56, cv.textWidth(hint, 26, LIT), 88 + cv.textWidth(translate('Sign in'), 44, LITB), 560);
             const cw = Math.min(1400, 44 + side + 80 + textW + 64), ch = 444, cx = Math.round(MID - cw / 2), cy = TOP + Math.max(14, Math.round((H + (cv.own ? cv.extra : 0) - TOP - ch) / 2)), dy = cy - 58;
-            cv.roundRect(cx, cy, cw, ch, 24, C.card);
+            cutPanel(cv, cx, cy, cw, ch, 24, C.card, C.edge, 2);
+            cv.fillRect(cx + 20, cy, 144, 3, C.accent);
             const qx = cx + 44, qy = cy + Math.round((ch - side) / 2);
-            cv.roundRect(qx - 6, qy - 6, side + 12, side + 12, 18, '#ffffff');
+            cv.fillRect(qx - 6, qy - 6, side + 12, side + 12, '#ffffff');
             QR.draw(cv, url, qx, qy, 8);
             const tx = qx + side + 80;
             logo(cv, tx + 34, 128 + dy, 68);
             cv.text(translate('Sign in'), tx + 88, 144 + dy, 44, '#ffffff', LITB);
             cv.text(translate('Enter this code on your phone'), tx, 214 + dy, 30, C.dim, LIT);
-            cv.roundRect(tx, 238 + dy, cwid + 56, 96, 16, C.bg);
-            cv.text(a.code, tx + 28, 308 + dy, 54, '#ffffff', code);
+            cutPanel(cv, tx, 238 + dy, cwid + 56, 96, 14, C.bg, C.accent, 2);
+            cv.text(a.code, tx + 28, 308 + dy, 54, C.accent, code);
             cv.text(hint, tx, 392 + dy, 26, C.dim, LIT);
-            cv.text(translate('The account stays on the car; this app never sees a password'), tx, 440 + dy, 20, '#717171', LIT);
+            cv.text(translate('The account stays on the car; this app never sees a password'), tx, 440 + dy, 20, C.dim, LIT);
         }
         // Send logs to the developer: the question (Send / Cancel), Sending..., the code, or why not
         function drawLogs(cv) {
@@ -1468,8 +1519,7 @@ mgu.run({
             if (model.total > 0 && model.active() && model.state !== 'preparing') {
                 cv.gradientRect(BOX.x, bot - 120, BOX.w, 120, [[0, '#00000000'], [1, '#000000d8']]);
                 const tx = BOX.x + 30, tw = BOX.w - 60, ty = bot - 62, k = Math.min(1, model.elapsed / model.total), fx = tx + Math.round(tw * k);
-                cv.roundRect(tx, ty, tw, 6, 3, '#ffffff55');
-                cv.roundRect(tx, ty, fx - tx, 6, 3, C.accent);
+                drawTrack(cv, tx, ty, tw, fx - tx);
                 cv.circle(fx, ty + 3, 9, C.accent);
                 cv.text(clock(model.elapsed), tx, bot - 20, 24, '#ffffff', LITB);
                 cv.text(clock(model.total), tx + tw, bot - 20, 24, '#dddddd', { literal: true, font: 'bold', align: 'right' });
@@ -1502,25 +1552,26 @@ mgu.run({
         function drawPodcast(cv, SW, SH, LX, tg, run, live) {
             cv.fillRect(0, 0, SW, SH, C.bg);
             const x0 = LX + 46, top = 40, ch = model.channel || (model.item(model.id) || {}).channel;
-            cv.text('MyTube', x0, top + 30, 34, '#ffffff', LITB);
+            cv.text('MyTube', x0, top + 30, 34, C.accent, LITB);
             const chip = translate('Podcast mode · driving'), cw = cv.textWidth(chip, 22, LIT) + 40;
-            cv.roundRect(x0 + 170, top, cw, 40, 20, C.ph);
-            cv.text(chip, x0 + 170 + cw / 2, top + 28, 22, C.dim, { literal: true, align: 'center' });
-            // Repeat: a pill after the chip (pink while on), its target larger than it
+            cutPanel(cv, x0 + 170, top, cw, 40, 8, C.card, C.amber);
+            cv.text(chip, x0 + 170 + cw / 2, top + 28, 22, C.amber, { literal: true, align: 'center' });
+            // Repeat's hit area extends beyond its visible panel.
             if (canRepeat()) {
                 const rp = repeatOn(), rt = translate(rp ? 'Repeat on' : 'Repeat off'), rw = cv.textWidth(rt, 22, LITB) + 76, rx = x0 + 170 + cw + 24, rf = focusKey === 'ov:repeat';
-                cv.roundRect(rx, top, rw, 40, 20, rf ? '#3ea6ff' : rp ? C.accent : C.ph);
-                repeatGlyph(cv, rx + 26, top + 20, '#ffffff', 0.6);
-                cv.text(rt, rx + 46, top + 28, 22, '#ffffff', LITB);
+                cutPanel(cv, rx, top, rw, 40, 8, rf || rp ? C.accent : C.ph, rf || rp ? C.focus : C.edge);
+                const ink = rf || rp ? C.ink : C.text;
+                repeatGlyph(cv, rx + 26, top + 20, ink, 0.6);
+                cv.text(rt, rx + 46, top + 28, 22, ink, LITB);
                 tg(rx - 10, top - 16, rw + 20, 72, run(toggleRepeat), 'ov:repeat', 30);
             }
-            cv.text(translate('Video returns when parked'), SW - 60, top + 28, 22, '#717171', { literal: true, align: 'right' });
+            cv.text(translate('Video returns when parked'), SW - 60, top + 28, 22, C.dim, { literal: true, align: 'right' });
             // laid out from the bottom: the notice / up-next row, the controls, the bar; the artwork takes what is left
             const cy = SH - 178, by = cy - 128, ay = top + 72, ah = Math.max(120, by - 56 - ay), aw = Math.round(ah * 16 / 9), ax = x0;
             const th = model.thumbs[model.id];
             if (!th) model.wantThumb(model.id);
             const pid = th && cv.place ? slot(model.id, th) : null;
-            if (pid) cv.picture(pid, ax, ay, aw, ah, 24); else { cv.roundRect(ax, ay, aw, ah, 24, C.ph); tri(cv, ax + aw / 2 + 4, ay + ah / 2, 50, '#ffffff38'); }
+            if (pid) cv.picture(pid, ax, ay, aw, ah, 4); else { cv.fillRect(ax, ay, aw, ah, C.ph); tri(cv, ax + aw / 2 + 4, ay + ah / 2, 50, C.violet); }
             // title block
             const tx = ax + aw + 70, tw = SW - tx - 60;
             if (ch) cv.text(fit(cv, ch, 28, tw, LIT), tx, ay + 30, 28, C.dim, LIT);
@@ -1529,7 +1580,7 @@ mgu.run({
             for (; i < words.length; i++) { const t = l1 ? l1 + ' ' + words[i] : words[i]; if (l1 && cv.textWidth(t, 44, LITB) > tw) break; l1 = t; }
             [fit(cv, l1, 44, tw, LITB), fit(cv, words.slice(i).join(' '), 44, tw, LITB)].filter(Boolean).forEach((l, k) => cv.text(l, tx, ay + 84 + k * 52, 44, '#ffffff', LITB));
             const chap = model.chapter();
-            if (chap) cv.text(fit(cv, chap, 28, tw, LIT), tx, ay + ah - 6, 28, '#3ea6ff', LIT);
+            if (chap) cv.text(fit(cv, chap, 28, tw, LIT), tx, ay + ah - 6, 28, C.violet, LIT);
             // the bar
             const bw = SW - x0 - 60, tot = model.total, ex = model.extras && model.extras.id === model.id ? model.extras : null;
             const at = (ms) => x0 + Math.round(bw * Math.min(1, tot ? ms / tot : 0));
@@ -1552,8 +1603,8 @@ mgu.run({
             const mid = x0 + bw / 2 + 100;                        // four buttons: previous, play, next, Close
             const big = (key, x, r, light, fn, glyph, hold) => {
                 const f = focusKey === key;
-                cv.circle(x, cy, r, f ? '#3ea6ff' : light ? '#ffffff' : C.ph);
-                glyph(light && !f ? C.bg : '#ffffff');
+                hexPanel(cv, x, cy, r, r * 0.89, f || light ? C.accent : C.ph, f || light ? C.focus : C.violet);
+                glyph(f || light ? C.ink : C.text);
                 tg(x - r - 10, cy - r - 10, 2 * r + 20, 2 * r + 20, run(fn), key, r + 10, undefined, hold);
             };
             // -10 s / +10 s; held, previous / next video, as the overlay's
@@ -1623,15 +1674,18 @@ mgu.run({
             const LX = HMI.left / s, act = model.active(), live = model.state === 'playing' || model.state === 'paused';
             const cx = SW / 2, cy = SH / 2 - 6, run = (fn) => () => { fn(); wake(); };
             if (pod) { drawPodcast(cv, SW, SH, LX, tg, run, live); hmiIcons(cv); return; }
-            // a round control: dark, white when the controller is on it (its glyph dark then)
+            // Hexagonal controls keep their existing hit areas and controller order.
             const ctl = (key, x, y, r, fn, glyph, hold) => {
                 const f = focusKey === key;
-                cv.circle(x, y, r, f ? '#ffffff' : '#00000099');
-                glyph(f ? '#0f0f0f' : '#ffffff');
+                const primary = key === 'ov:play';
+                hexPanel(cv, x, y, r, r * 0.89, f ? C.accent : C.overlay, f || primary ? C.focus : C.violet);
+                glyph(f ? C.ink : primary ? C.accent : C.text);
                 tg(x - r - 6, y - r - 6, 2 * r + 12, 2 * r + 12, run(fn), key, r + 6, undefined, hold);
             };
             // top: back to the list, the title and channel over a scrim
-            cv.gradientRect(0, 0, SW, 160, [[0, '#000000d8'], [1, '#00000000']]);
+            cv.gradientRect(0, 0, SW, 160, [[0, '#160e28f5'], [1, '#160e2800']]);
+            cv.fillRect(LX + 22, 8, Math.max(0, SW - LX - 44), 1, C.edge);
+            cv.fillRect(LX + 22, 8, 100, 2, C.accent);
             const bx = LX + 44, by = 52, topAt = cv.targets.length;
             ctl('ov:back', bx, by, 30, () => goBack(browse), (c) => cv.polyline([[bx + 5, by - 12], [bx - 7, by], [bx + 5, by + 12]], 5, c));
             const ch = model.channel || (model.item(model.id) || {}).channel;
@@ -1656,7 +1710,7 @@ mgu.run({
                 cv.text(label, dlx - 42, by + 9, 24, sv && sv.error ? '#ff8a80' : '#ffffff', Object.assign({}, LIT, { align: 'right' }));
                 tright = dlx - 42 - lw - 24;
             }
-            // left of them, Comments and Ask (the side pane's two modes), each pink while its pane is open
+            // Comments and Ask use the accent color while their pane is open.
             if (!model.can('download')) tright = SW - 150 - 42 - cv.textWidth(translate('On phone'), 24, LIT) - 24;
             [['comments', 'ov:notes', 'Comments', (k, nx) => {
                 cv.strokeRoundRect(nx - 15, by - 14, 30, 22, 6, 3, k);
@@ -1664,7 +1718,7 @@ mgu.run({
             }], ['ask', 'ov:ask', 'Ask', (k, nx) => sparkle(cv, nx, by, 15, k)]].forEach(([m, key, label, glyph]) => {
                 if (!model.id || !canPane(m)) return;
                 const on = pane && paneMode === m, nx = tright - 30;
-                ctl(key, nx, by, 30, () => togglePane(m), (c) => glyph(on && c === '#ffffff' ? C.accent : c, nx));
+                ctl(key, nx, by, 30, () => togglePane(m), (c) => glyph(on && c === C.text ? C.accent : c, nx));
                 if (pane) { tright = nx - 30 - 24; return; }   // (beside the pane: icons only, the title keeps room)
                 const nt = translate(label);
                 cv.text(nt, nx - 42, by + 9, 24, on ? C.accent : '#ffffff', Object.assign({}, LIT, { align: 'right' }));
@@ -1685,8 +1739,8 @@ mgu.run({
             if (model.id && qrUntil > Date.now()) {
                 const url = 'https://youtu.be/' + model.id + (qrAt > 5000 ? '?t=' + Math.floor(qrAt / 1000) : ''), mod = 8;   // a fixed code while it is scanned
                 const n = QR.encode(url).length, side = (n + 8) * mod, cw = side + 520, chh = side + 60, qx0 = cx - cw / 2, qy0 = cy - chh / 2;
-                cv.roundRect(qx0, qy0, cw, chh, 24, '#212121f2');
-                cv.roundRect(qx0 + 30 - 6, qy0 + 30 - 6, side + 12, side + 12, 18, '#ffffff');
+                cutPanel(cv, qx0, qy0, cw, chh, 22, C.overlay, C.violet, 2);
+                cv.fillRect(qx0 + 24, qy0 + 24, side + 12, side + 12, '#ffffff');
                 QR.draw(cv, url, qx0 + 30, qy0 + 30, mod);
                 cv.text(translate('Continue on your phone'), qx0 + side + 80, qy0 + chh / 2 - 20, 34, '#ffffff', LITB);
                 cv.text(translate('Scan with the camera to go on from ') + clock(qrAt), qx0 + side + 80, qy0 + chh / 2 + 24, 22, '#cccccc', LIT);
@@ -1701,10 +1755,10 @@ mgu.run({
                 ctl('ov:close', kx, cy, 42, closeVideo, (c) => xGlyph(cv, kx, cy, 15, c));
                 cv.text(translate('Close'), kx, cy + 76, 22, '#dddddd', { literal: true, align: 'center' });
             }
-            // beside it, Repeat (pink while on): the video plays again from the start when it ends
+            // Repeat uses the accent color while it is enabled.
             if (model.id && live && canRepeat() && !pane) {   // (beside the pane: in the menu only)
                 const rx = LX + 330, on = repeatOn();
-                ctl('ov:repeat', rx, cy, 42, toggleRepeat, (c) => repeatGlyph(cv, rx, cy, on && c === '#ffffff' ? C.accent : c));
+                ctl('ov:repeat', rx, cy, 42, toggleRepeat, (c) => repeatGlyph(cv, rx, cy, on && c === C.text ? C.accent : c));
                 cv.text(translate(on ? 'Repeat on' : 'Repeat'), rx, cy + 76, 22, on ? C.accent : '#dddddd', { literal: true, align: 'center' });
             }
             // middle: -10 s, play / pause, +10 s (held: previous / next); preparing: the ring with the percentage
@@ -1771,11 +1825,10 @@ mgu.run({
             // last (after Skip and Start over): the knob seeks there, so turning ends on it
             let barT = null;
             if (model.total > 0 && live) {
-                cv.gradientRect(0, SH - 150, SW, 150, [[0, '#00000000'], [1, '#000000d8']]);
+                cv.gradientRect(0, SH - 150, SW, 150, [[0, '#160e2800'], [1, '#160e28f5']]);
                 const x0 = LX + 40, w = SW - x0 - 40, y = SH - 66, el = shownAt(), fx = x0 + Math.round(w * Math.min(1, el / model.total)), bf = focusKey === 'ov:bar';
                 const at = (ms) => x0 + Math.round(w * Math.min(1, ms / model.total)), ex = model.extras && model.extras.id === model.id ? model.extras : null;
-                cv.roundRect(x0, y, w, 6, 3, '#ffffff55');
-                cv.roundRect(x0, y, fx - x0, 6, 3, C.accent);
+                drawTrack(cv, x0, y, w, fx - x0);
                 if (ex) sbSegs(ex).forEach((g) => cv.fillRect(at(g[0]), y, Math.max(3, at(g[1]) - at(g[0])), 6, sbColor(g)));   // SponsorBlock: skipped green, asked yellow
                 if (ex) ex.chapters.forEach((c) => { if (c[0] > 0) cv.fillRect(at(c[0]) - 2, y, 4, 6, '#000000'); });
                 if (bf) cv.circle(fx, y + 3, 18, '#ffffff');
@@ -2104,7 +2157,11 @@ mgu.run({
                 inset(cv);
                 if (mode === 'player' && cv.own && cv.place && cv.place.full) drawFull(cv);
                 else {
-                    if (browsing()) drawRail(cv);
+                    if (browsing()) {
+                        drawBackdrop(cv);
+                        drawRail(cv);
+                        if (cv.own && FILL) drawMasthead(cv);
+                    }
                     if (mode === 'player') drawPlayer(cv); else if (mode === 'channel') drawChannel(cv); else if (mode === 'results') drawResults(cv);
                     else if (mode === 'pl') drawPlaylists(cv); else if (mode === 'list') drawPlaylist(cv); else if (mode === 'logs') drawLogs(cv); else if (mode === 'clock') drawClock(cv); else if (mode === 'risk') drawRisk(cv); else if (mode === 'news') drawNews(cv); else if (PAGES[mode]) PAGES[mode](cv); else drawFeed(cv, isFeed(mode) ? mode : 'home');
                     if (browsing() && note && now < note.until) {
@@ -2113,7 +2170,8 @@ mgu.run({
                         cv.text(nt, MID, ny + 42, 26, '#ffd27a', { literal: true, align: 'center' });
                     }
                     // where the kit runs the screen the rail has the pages: the header shows just the name
-                    if (cv.own) G.frame(cv, ctx.theme(), [], -1); else G.frame(cv, ctx.theme(), TABS.map((m) => NAMES[m]), TABS.indexOf(mode));
+                    const tabsTheme = Object.assign({}, ctx.theme(), { bg: C.rail, sel: C.accent, selText: C.focus, dim: C.dim });
+                    if (cv.own) G.frame(cv, tabsTheme, [], -1); else G.frame(cv, tabsTheme, TABS.map((m) => NAMES[m]), TABS.indexOf(mode));
                 }
                 drawVolume(cv);
                 last = cv;
