@@ -490,6 +490,35 @@ class Ranged(unittest.TestCase, Pipeline):
         finally:
             self.srv.ranges = True
 
+    def test_audio_head_before_the_first_range_ends(self):
+        """MyTube: the head is cut while the first range is still coming in, as soon as it covers HEAD_MIN_MS"""
+        out = tempfile.mkdtemp(dir=self.tmp)
+        n = len(self.srv.data)
+        info = {'protocol': 'http', 'filesize': n, 'url': self.url, 'http_headers': {}}
+
+        class Ya:
+            def process_ie_result(self, i, download):
+                return dict(i)
+        names = ('_out', 'HEAD_MIN_MS', 'HEAD_STEP', 'AUDIO_FIRST', 'AUDIO_CHUNK')
+        buf, old = io.StringIO(), [getattr(ytfetch, x) for x in names]
+        ytfetch._out, ytfetch.HEAD_MIN_MS, ytfetch.HEAD_STEP = buf, 10000, 16 << 10
+        ytfetch.AUDIO_FIRST = ytfetch.AUDIO_CHUNK = n          # one range: the whole file
+        try:
+            a = type('A', (), {'dir': out})()
+            src = ytfetch.audio_ranged(a, Ya(), info, {'duration_s': 60})
+        finally:
+            for x, v in zip(names, old):
+                setattr(ytfetch, x, v)
+        heads = [e for e in map(json.loads, buf.getvalue().splitlines()) if e['ev'] == 'audio_head']
+        self.assertEqual(len(heads), 1, buf.getvalue())
+        self.assertGreaterEqual(heads[0]['ms'], 10000)
+        self.assertLess(heads[0]['bytes'], n, 'cut before the one range was in')
+        with open(src, 'rb') as f:
+            self.assertEqual(f.read(), self.srv.data)
+        flat = os.path.join(out, 'flat.m4a')
+        ytfetch.flatten_m4a(src, flat)
+        self.check_head(os.path.join(out, 'audio.head.m4a'), flat, heads[0]['ms'])
+
     def test_audio_ranged_writes_head_then_returns_src(self):
         out = tempfile.mkdtemp(dir=self.tmp)
         info = {'protocol': 'http', 'filesize': len(self.srv.data), 'url': self.url, 'http_headers': {}}

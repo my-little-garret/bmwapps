@@ -51,7 +51,8 @@ DEFAULT_CHECK_ID = 'dQw4w9WgXcQ'  # 3:33, avc1 720p 25 fps, AAC-LC 140: public a
 AUDIO_FMT = 'ba[ext=m4a][acodec^=mp4a.40.2][format_note*=original]/ba[ext=m4a][acodec^=mp4a.40.2]/ba[ext=m4a]/ba'
 # audio: parallel Range requests (googlevideo paces each connection), in file order so the prefix grows first
 AUDIO_CONNS, AUDIO_FIRST, AUDIO_CHUNK = 4, 1 << 20, 2 << 20
-HEAD_MIN_MS = 60000  # audio.head.m4a covers at least this, and 1.5x the rest's estimated download time
+HEAD_MIN_MS = 30000  # audio.head.m4a covers at least this, and 1.5x the rest's estimated download time
+HEAD_STEP = 96 << 10  # while the first range comes in: a head is tried at most once per this many bytes
 
 
 def video_fmt(h, vp9=True):
@@ -1076,10 +1077,12 @@ def flatten_m4a(src, dst, limit=None, udta=b''):
 
 
 def ranged_get(url, headers, dst, total, on_chunk=None, conns=AUDIO_CONNS, first=AUDIO_FIRST, chunk=AUDIO_CHUNK,
-               ctx=None, timeout=15, gate=None):
+               ctx=None, timeout=15, gate=None, on_first=None):
     """total bytes of url into dst with conns parallel Range requests, handed out in file order; with gate (an Event)
     only the first connection runs until it is set.
-    on_chunk(prefix, done): after each chunk, under a lock; prefix = the bytes written from 0 without a gap."""
+    on_chunk(prefix, done): after each chunk, under a lock; prefix = the bytes written from 0 without a gap.
+    on_first(prefix): while the first range (from byte 0) comes in, after each read short of its end (not under the
+    lock: the caller serializes it with on_chunk), so a head can start before the whole first range is in."""
     ranges = [(0, min(first, total))]
     while ranges[-1][1] < total:
         ranges.append((ranges[-1][1], min(ranges[-1][1] + chunk, total)))
@@ -1101,6 +1104,8 @@ def ranged_get(url, headers, dst, total, on_chunk=None, conns=AUDIO_CONNS, first
                             raise OSError(f'short read at {pos} of {s}-{e}')
                         os.pwrite(fd, b, pos)
                         pos += len(b)
+                        if s == 0 and on_first is not None and pos < e:
+                            on_first(pos)
                 return
             except (OSError, http.client.HTTPException) as ex:
                 if attempt == 2 or st['err']:
@@ -1642,6 +1647,9 @@ def ydl_proxy():
 
 # visionos: avc1 https + AAC 140, no PO token, no JS solve, no tv_samsung ad wait (5 s); measured 2026-11-03
 PLAYER_CLIENTS = ['visionos']
+# its HLS (and DASH) manifests are fetched and parsed by yt-dlp only to list formats nothing here plays (https only:
+# video_fmt, unplayable): one more request (~0.5 s on a fast link, 2026-12-02), more over a phone's hotspot
+PLAYER_SKIP = ['hls', 'dash']
 
 
 def usable(info, avc1=False):
@@ -1670,7 +1678,7 @@ def extract(yt_dlp, a, url, hop=True):
 
 def extract_once(yt_dlp, a, url):
     if PLAYER_CLIENTS:
-        p = dict(ydl_params(a, None), extractor_args={'youtube': {'player_client': PLAYER_CLIENTS}})
+        p = dict(ydl_params(a, None), extractor_args={'youtube': {'player_client': PLAYER_CLIENTS, 'skip': PLAYER_SKIP}})
         try:
             info = yt_dlp.YoutubeDL(p).extract_info(url, download=False, process=False)
             if usable(info, a.avc1):
@@ -1742,24 +1750,25 @@ def audio_ranged(a, ya, info, meta, udta=lambda: b''):
     src = os.path.join(a.dir, 'audio.src.m4a')
     head, head_part = os.path.join(a.dir, 'audio.head.m4a'), os.path.join(a.dir, 'audio.head.m4a.part')
     dur_ms = (meta['duration_s'] or 0) * 1000
-    t0, tick, st = time.monotonic(), Throttle(), {'head': None}
+    t0, tick, st = time.monotonic(), Throttle(), {'head': None, 'tried': 0}
     # one connection until the head: four take the link from the video's start (measured: head 8 s, not 18 s)
-    gate = threading.Event()
+    gate, hl = threading.Event(), threading.Lock()
 
-    def on_chunk(prefix, done):
-        if prefix >= total:
-            gate.set()
-        if tick():
-            emit(ev='audio', pct=min(100, round(done * 100 / total)))
+    def need_ms(done):
+        rate = done / max(time.monotonic() - t0, 0.1)
+        return max(HEAD_MIN_MS, 1500 * (total - done) / rate)
+
+    def try_head(prefix, done, early=False):
+        """early: from on_first (the first range still coming): a failed cut waits for more bytes, the gate stays"""
         if st['head'] is not None or not prefix or prefix >= total:
             return
-        rate = done / max(time.monotonic() - t0, 0.1)
-        need = max(HEAD_MIN_MS, 1500 * (total - done) / rate)
+        need = need_ms(done)
         try:
             r = flatten_m4a(src, head_part, limit=prefix, udta=udta())
         except (ValueError, struct.error, OSError) as e:
             print(f'head at {prefix}: {e}', file=sys.stderr, flush=True)
-            gate.set()
+            if not early:
+                gate.set()
             return
         if r is None:
             st['head'] = 0  # a plain MP4: no head, audio_ready only
@@ -1771,10 +1780,28 @@ def audio_ranged(a, ya, info, meta, udta=lambda: b''):
             gate.set()
             emit(ev='audio_head', ms=r[1], bytes=r[0])
 
+    def on_chunk(prefix, done):
+        if prefix >= total:
+            gate.set()
+        if tick():
+            emit(ev='audio', pct=min(100, round(done * 100 / total)))
+        with hl:
+            try_head(prefix, done)
+
+    def on_first(prefix):
+        # the bytes' share of the length says when a cut could cover the need: only then the (CPU) cut, HEAD_STEP apart
+        if st['head'] is not None or not dur_ms or prefix - st['tried'] < HEAD_STEP:
+            return
+        if prefix * dur_ms / total < need_ms(prefix):
+            return
+        st['tried'] = prefix
+        with hl:
+            try_head(prefix, prefix, early=True)
+
     ctx = tls_ctx()
     try:
         ranged_get(f['url'], f.get('http_headers') or {}, src, total, on_chunk, conns=AUDIO_CONNS, first=AUDIO_FIRST,
-                   chunk=AUDIO_CHUNK, ctx=ctx, gate=gate)
+                   chunk=AUDIO_CHUNK, ctx=ctx, gate=gate, on_first=on_first)
     except BaseException:
         os.remove(src)  # yt-dlp's fallback would take this holed file for a finished download (continuedl)
         raise
@@ -2020,11 +2047,13 @@ def fetch(a):
     if a.video_only and not plan:
         fail('video: cannot stream it again from there')
     if plan:
-        if looked_up:
-            tmp = os.path.join(a.dir, 'stream-info.json.tmp')
+        # the lookup a restream (a seek, a dropped link) reads: this one's, or the prefetch's file it came from
+        keep = os.path.join(a.dir, 'stream-info.json')
+        if looked_up or os.path.abspath(a.info) != os.path.abspath(keep):
+            tmp = keep + '.tmp'
             with open(tmp, 'w') as f:
                 json.dump(yt_dlp.YoutubeDL.sanitize_info(info), f)
-            os.replace(tmp, os.path.join(a.dir, 'stream-info.json'))
+            os.replace(tmp, keep)
         return fetch_stream(a, meta, plan, ta, done_a)
 
     rfd, wfd = os.pipe()

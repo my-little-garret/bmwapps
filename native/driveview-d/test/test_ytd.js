@@ -2774,6 +2774,35 @@ async function main() {
         } finally { d.opts.resume = was; yt.slow = null; signOut(); delete d.positions()[id]; }
     });
 
+    // MyTube: the History lookup (up to 2.5 s) and the last video's stop no longer come before the stream lookup
+    await t('speed: a play looks the stream up at once, while History says where to resume; the fetch takes that lookup (--info) from History\'s point', async () => {
+        const id = 'PARALLEL001', was = d.opts.resume;
+        const at = (s) => { const x = tile(id, V, 'Long one', 'Chan R', '1:00'); x.tileRenderer.onSelectCommand.watchEndpoint.startTimeSeconds = s; return x; };
+        fs.writeFileSync(ctl, ''); setMode('ok');
+        d.opts.resume = true; d.opts.spare = true;
+        try {
+            signIn();
+            yt.browse = (h, b) => ok(b.browseId === 'FEhistory' ? browsePage([{ shelfRenderer: { content: { horizontalListRenderer: { items: [at(40)] } } } }]) : {});
+            yt.slow = { '/youtubei/v1/browse': 1000 };
+            c.clear();
+            const sent = Date.now();
+            c.send({ cmd: 'play', id: id, rect: '1280x720' });
+            await waitUntil(() => d.extracting && d.extracting.id === id, 1000);
+            assert.ok(Date.now() - sent < 900, 'the lookup started before History answered');
+            assert.ok(ytCalls('/browse').length <= 1);
+            await c.waitFor((x) => x.ev === 'state' && x.state === 'playing' && x.id === id, 6000);
+            const l = fetchLog();
+            assert.deepStrictEqual(l.argv.slice(l.argv.indexOf('--info'), l.argv.indexOf('--info') + 2), ['--info', d.infoFile(id)], JSON.stringify(l.argv));
+            assert.deepStrictEqual(l.argv.slice(l.argv.indexOf('--start-ms'), l.argv.indexOf('--start-ms') + 2), ['--start-ms', '40000'], JSON.stringify(l.argv));
+            assert.ok(logs.some((m) => /^startup media_ready=\d+ ms$/.test(m)), 'the startup phases are logged');
+            c.send({ cmd: 'stop' });
+            await c.waitFor((x) => x.ev === 'state' && x.state === 'idle');
+        } finally {
+            d.opts.resume = was; d.opts.spare = false; d.keepWarm(); yt.slow = null; signOut(); delete d.positions()[id];
+            fs.rmSync(path.join(cache, id), { recursive: true, force: true });
+        }
+    });
+
     await t('related: the watch-next tiles (real TVHTML5 /next), the video itself left out; anonymous signed out; kept 10 min per video and language; offline; bad id', async () => {
         signOut();
         const id = 'aqz-KE-bpKQ';

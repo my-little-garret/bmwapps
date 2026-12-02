@@ -26,10 +26,10 @@ const MEDIA_FILES = ['audio.m4a', 'index.bin', 'video.h264'];
 const VIDEO_DIR_MODE = 0o711;
 // thumb.rgba length -> [w, h]: 160x90 in caches from older proxies, 320x180 since 0.1.6
 const THUMB_SIZES = { 57600: [160, 90], 230400: [320, 180] };
-const VERSION = '0.1.1';   // component.json's (test_ytd.js checks): sent with a log report
+const VERSION = '0.1.2';   // component.json's (test_ytd.js checks): sent with a log report
 // the day this build was released (UTC), bumped with VERSION at each release (tools/release.py refuses one in the
 // future). A head unit clock before it is provably wrong: only then does TLS skip the certificate dates (certTime)
-const BUILT = '2026-11-29';
+const BUILT = '2026-12-02';
 // what `hello` says this build answers for real. The frozen names: health, related, hist (feed hist|liked), ytdlp,
 // remote, proxy, stream, download (library, download, remove, auto_download). A package adds its name here (through the integrator) once its command works
 const CAPS = ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask'];
@@ -2041,6 +2041,7 @@ Daemon.prototype.onLine = function (line) {
     try { m = JSON.parse(line); } catch (e) { return this.emit({ ev: 'error', msg: 'bad json' }); }
     if (!m || typeof m.cmd !== 'string') return this.emit({ ev: 'error', msg: 'no cmd' });
     this.usedAt = Date.now();
+    if (!this.spare && this.opts.spare) this.guard(() => this.keepWarm());   // the app is back: yt-dlp loads now, not at the next tick
     if (typeof m.id === 'string') this.see(m.cmd === 'playlist' ? 'p' : m.cmd === 'channel' ? 'c' : 'v', m.id);
     switch (m.cmd) {
     case 'prefetch': return this.prefetch(m.id);
@@ -3049,6 +3050,9 @@ Daemon.prototype.play = async function (id, rect, fill, at, quality, skip, resto
         this.extracting = null;
         child.kill('SIGKILL');
     }
+    // the stream lookup (yt-dlp, the longest step before the first byte) starts now, while the last video stops and
+    // History says where to resume: the fetch below waits for it and reads its info file (--info) instead of looking up
+    this.prefetch(id);
     // no YouTube position on the tile (Continue watching): ask the account's History, 2.5 s at most, meanwhile the stop
     const ask = !restore && this.opts.resume && !(Number(at) > 10000) && this.account.load()
         ? withTimeout(this.account.resumeAt(id), 2500, 'history').catch((e) => { this.log('resume: ' + e.message); return 0; }) : null;
@@ -3094,7 +3098,7 @@ Daemon.prototype.play = async function (id, rect, fill, at, quality, skip, resto
         for (let k = 0; ; k++) {
             try {
                 const x = this.extracting;   // its lookup is nearly there: wait for it rather than redo it
-                if (x && x.id === id) await withTimeout(x.done, 8000, 'prefetch').catch(() => undefined);
+                if (x && x.id === id) await withTimeout(x.done, 12000, 'prefetch').catch(() => undefined);
                 if (gen !== this.gen) return undefined;
                 headMs = await this.fetchVideo(id, dir, k ? 'retry' : undefined);
                 break;
