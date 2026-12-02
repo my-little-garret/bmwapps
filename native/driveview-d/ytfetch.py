@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""jap-ridetube-d on-car fetcher: yt-dlp (from ytdlp.pyz) + streaming fMP4 -> Annex-B and WebM -> VP9 frames, MGYI demuxers.
+"""driveview-d on-car fetcher: yt-dlp (from ytdlp.pyz) + streaming fMP4 -> Annex-B and WebM -> VP9 frames, MGYI demuxers.
 
   ytfetch.py fetch <id> <dir> --cache-dir <d> [--height 720] [--avc1] [--node P] [--lease P] [--pyz P]
   ytfetch.py extract <id> <info.json> --cache-dir <d> [...]
@@ -78,9 +78,9 @@ def unplayable(info, avc1=False):
         return "Live videos can't be played yet"
     fs = [f for f in info.get('formats') or [] if playable_codec(f, avc1)]
     if not fs:
-        return 'YouTube offers this video in no format RideTube can play'
+        return 'YouTube offers this video in no format MyTube can play'
     if not any(f.get('protocol') in (None, 'https') for f in fs):
-        return "This video is only offered as a stream RideTube can't play yet"
+        return "This video is only offered as a stream MyTube can't play yet"
     return None
 
 
@@ -1563,7 +1563,7 @@ class _Log:
 
 def pick_pyz(pyz):
     """The yt-dlp to load: --pyz (an update, below), unless the service's own ytdlp.pyz is as new or that one is
-    unreadable (a newer RideTube service brought a newer yt-dlp than the last update)."""
+    unreadable (a newer MyTube service brought a newer yt-dlp than the last update)."""
     own = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ytdlp.pyz')
     if not pyz or os.path.abspath(pyz) == own:
         return own
@@ -1886,7 +1886,7 @@ def plan_stream(a, yt_dlp, url, yv, info):
             'ram_why': ram_why}
 
 
-def fetch_stream(a, meta, plan, audio, done_a):
+def fetch_stream(a, meta, plan, audio_thread, done_a):
     """The video from the fragment at --start-ms, through a PacedReader into the plan's folder, punched behind
     playback; the audio as before, into <dir> (none with --video-only)."""
     w, src, lay, vdir = plan['w'], plan['src'], plan['lay'], plan['dir']
@@ -1920,11 +1920,6 @@ def fetch_stream(a, meta, plan, audio, done_a):
             return ram_free(vdir) >= MIN_FREE
     trim = Trimmer(w, plan['punch'])
     reader = PacedReader(src, off, w, free_ok, before_wait=say_video, first=first, on_wait=trim.poll)
-    ta = None
-    if not a.video_only:
-        ta = threading.Thread(target=audio, daemon=True)
-        ta.start()
-
     def vprog(ms, frames, nbytes):
         w.fetched = ms
         last['now'] = (ms, frames, nbytes)
@@ -1938,8 +1933,8 @@ def fetch_stream(a, meta, plan, audio, done_a):
     except Exception as e:  # noqa: BLE001 - a VP9 stream we cannot read: the daemon fetches again with --avc1
         fail(f'vp9: {e}' if lay['webm'] and not isinstance(e, OSError) else f'video: {e}')
     emit(ev='video', ms=ms, frames=frames, bytes=nbytes, dl=reader.bytes, waited=round(w.waited), pct=100)
-    if ta is not None:
-        ta.join()
+    if audio_thread is not None:
+        audio_thread.join()
         if not done_a:
             fail('audio: unfinished')
     emit(ev='done')
@@ -1970,15 +1965,6 @@ def fetch(a):
         info = info or extract(yt_dlp, a, url)
     except Exception as e:  # noqa: BLE001 - any yt-dlp failure is reported to the daemon
         fail(clock_wrong(e) or bot_check(e) or f'extract: {e}')
-    plan = plan_stream(a, yt_dlp, url, yv, info) if a.stream else None
-    if a.video_only and not plan:
-        fail('video: cannot stream it again from there')   # (a restart: ytd.js plays on without the picture)
-    if plan and looked_up:
-        # this lookup, for a fetch that starts again at another point (a seek, a dropped link): --info, no 2.5 s lookup
-        tmp = os.path.join(a.dir, 'stream-info.json.tmp')
-        with open(tmp, 'w') as f:
-            json.dump(yt_dlp.YoutubeDL.sanitize_info(info), f)
-        os.replace(tmp, os.path.join(a.dir, 'stream-info.json'))
     meta = {'id': a.id, 'title': info.get('title'), 'channel': info.get('channel') or info.get('uploader'),
             'duration_s': info.get('duration'),
             'chapters': [[int((c.get('start_time') or 0) * 1000), str(c.get('title') or '')[:80]]
@@ -2024,8 +2010,22 @@ def fetch(a):
         except BaseException as e:  # noqa: BLE001
             fail(f'audio: {ya.params["logger"].last or e}')
 
+    # The audio prefix can arrive while the video request reads its segment index.
+    # Both paths use their own YoutubeDL instance and the fallback reuses this audio download.
+    ta = None
+    if not a.video_only:
+        ta = threading.Thread(target=audio, daemon=True)
+        ta.start()
+    plan = plan_stream(a, yt_dlp, url, yv, info) if a.stream else None
+    if a.video_only and not plan:
+        fail('video: cannot stream it again from there')
     if plan:
-        return fetch_stream(a, meta, plan, audio, done_a)
+        if looked_up:
+            tmp = os.path.join(a.dir, 'stream-info.json.tmp')
+            with open(tmp, 'w') as f:
+                json.dump(yt_dlp.YoutubeDL.sanitize_info(info), f)
+            os.replace(tmp, os.path.join(a.dir, 'stream-info.json'))
+        return fetch_stream(a, meta, plan, ta, done_a)
 
     rfd, wfd = os.pipe()
     sys.stdout = io.TextIOWrapper(os.fdopen(wfd, 'wb'))  # yt-dlp writes outtmpl '-' to sys.stdout.buffer
@@ -2037,9 +2037,7 @@ def fetch(a):
             fail(f'video: {yv.params["logger"].last or e}')
         sys.stdout.buffer.close()
 
-    ta = threading.Thread(target=audio, daemon=True)
     tv = threading.Thread(target=video, daemon=True)
-    ta.start()
     tv.start()
     tick_v, dur_ms = Throttle(), (meta['duration_s'] or 0) * 1000
 
@@ -2080,7 +2078,7 @@ def check(a):
     if os.geteuid() == 0:
         uid = a.uid
         if uid is None:
-            with open('/var/opt/jap-ridetube-d/state/uids.json') as f:
+            with open('/var/opt/driveview-d/state/uids.json') as f:
                 uid = int(json.load(f)['fetch'])
         if not a.json:
             os.makedirs(work, exist_ok=True)
@@ -2274,7 +2272,7 @@ def request_cmd():
     sys.stdout.flush()
 # ---------------------------------------------------------------- yt-dlp updates
 # YouTube changes break yt-dlp now and then, and a fixed yt-dlp is out within days; the one in ytdlp.pyz waits for the
-# next RideTube service. update fetches the newest yt-dlp release itself, as the fetch uid: the official zipapp,
+# next MyTube service. update fetches the newest yt-dlp release itself, as the fetch uid: the official zipapp,
 # checked against the release's SHA2-256SUMS, repacked as tools/build_pyz.sh does (yt_dlp, yt_dlp_ejs and
 # __main__.py, precompiled for this Python), loaded once in a child, then named in <cache-dir>/pyz/current.json. The
 # daemon passes that as --pyz; ytdlp.pyz stays the fallback. Nothing is fetched when the newest is not newer than both.

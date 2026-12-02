@@ -1184,11 +1184,11 @@ async function main() {
 
     await t('WP8: ramMount: only a tmpfs mounted at the folder itself (the unit\'s capped one), never a folder on /run or /dev/shm', async () => {
         const m = ['proc /proc proc rw 0 0', 'tmpfs /run tmpfs rw,size=400m 0 0', 'tmpfs /dev/shm tmpfs rw 0 0',
-            'tmpfs /run/jap-ridetube-media tmpfs rw,size=262144k,mode=711 0 0', '/dev/sda1 /var/data ext4 rw 0 0', 'tmpfs /my\\040ram tmpfs rw 0 0'].join('\n');
-        assert.strictEqual(ytdjs.ramMount('/run/jap-ridetube-media', m), true);
+            'tmpfs /run/driveview-media tmpfs rw,size=262144k,mode=711 0 0', '/dev/sda1 /var/data ext4 rw 0 0', 'tmpfs /my\\040ram tmpfs rw 0 0'].join('\n');
+        assert.strictEqual(ytdjs.ramMount('/run/driveview-media', m), true);
         assert.strictEqual(ytdjs.ramMount('/my ram', m), true, 'an escaped space');
-        ['/dev/shm/media', '/run/jap-ridetube-media/sub', '/run/other', '/var/data', '/proc'].forEach((p) => assert.strictEqual(ytdjs.ramMount(p, m), false, p));
-        assert.strictEqual(ytdjs.ramMount('/run/jap-ridetube-media', ''), false, 'no /proc/mounts (not Linux): none');
+        ['/dev/shm/media', '/run/driveview-media/sub', '/run/other', '/var/data', '/proc'].forEach((p) => assert.strictEqual(ytdjs.ramMount(p, m), false, p));
+        assert.strictEqual(ytdjs.ramMount('/run/driveview-media', ''), false, 'no /proc/mounts (not Linux): none');
     });
 
     await t('WP8: pickRam: ramDir only when it is a tmpfs mount point (ramCheck), root\'s own real folder, 0711; a symlink refused', async () => {
@@ -2023,7 +2023,7 @@ async function main() {
     const mkdirs = mkdirp;
     const put = (f, text) => { mkdirs(path.dirname(f)); fs.writeFileSync(f, text); };
     const rejects = (p, re) => p.then(() => { throw new Error('resolved, expected ' + re); }, (e) => assert.ok(re.test(e.message), e.message)); // (Node 8: no assert.rejects)
-    const uo = { stateDir: path.join(fsRoot, 'var/opt/jap-ridetube-d/state'), etcDir: path.join(fsRoot, 'etc'), oapRoot: path.join(fsRoot, 'oap'),
+    const uo = { stateDir: path.join(fsRoot, 'var/opt/driveview-d/state'), etcDir: path.join(fsRoot, 'etc'), oapRoot: path.join(fsRoot, 'oap'),
         toolRoot: path.join(fsRoot, 'var/opt'), procDir: path.join(fsRoot, 'proc'), log: (m) => logs.push(m),
         mainapps: [{ root: path.join(fsRoot, 'mainapp'), hmi: 'HmiMain3D' }, { root: path.join(fsRoot, 'mainapp21'), hmi: 'Hmi8' }] };
 
@@ -2040,15 +2040,15 @@ async function main() {
         put(path.join(fsRoot, 'oap/oap_12201/security/uids.txt'), '12707=some.app\n');
         put(path.join(fsRoot, 'var/opt/mgu-uplink/uids.d/mgu-updater'), '12708\n');
         put(path.join(fsRoot, 'var/opt/mgu-uplink/uids.d/iteriodev-tailscale'), '3910 12709 # two\n');
-        put(path.join(fsRoot, 'var/opt/mgu-uplink/uids.d/jap-ridetube-d'), '12710\n');              // our own: not taken
+        put(path.join(fsRoot, 'var/opt/mgu-uplink/uids.d/driveview-d'), '12710\n');              // our own: not taken
         mkdirs(path.join(fsRoot, 'var/opt/mgu-uplink/current'));
         put(path.join(fsRoot, 'var/opt/mgu-updater/state/uids.json'), JSON.stringify({ build: 12711, fetch: 12712, web: 12713 }));
         put(path.join(fsRoot, 'proc/77/status'), 'Name:\tx\nUid:\t12714\t12714\t12714\t12714\nGid:\t12715\t12715\t12715\t12715\n');
         assert.strictEqual(pickFetchUid(uo), 12710, 'every lower one is taken; our own drop-in is not');
         const rd = (f) => fs.readFileSync(path.join(fsRoot, f), 'utf8');
-        assert.strictEqual(rd('var/opt/jap-ridetube-d/state/internet-uids'), '12710\n');
-        assert.deepStrictEqual(JSON.parse(rd('var/opt/jap-ridetube-d/state/uids.json')), { fetch: 12710 });
-        assert.strictEqual(rd('var/opt/mgu-uplink/uids.d/jap-ridetube-d'), '12710\n');
+        assert.strictEqual(rd('var/opt/driveview-d/state/internet-uids'), '12710\n');
+        assert.deepStrictEqual(JSON.parse(rd('var/opt/driveview-d/state/uids.json')), { fetch: 12710 });
+        assert.strictEqual(rd('var/opt/mgu-uplink/uids.d/driveview-d'), '12710\n');
         assert.strictEqual(fs.statSync(uo.stateDir).mode & 0o777, 0o700);
     });
 
@@ -2057,7 +2057,7 @@ async function main() {
         assert.strictEqual(pickFetchUid(uo), 12710, 'kept');
         fs.appendFileSync(path.join(fsRoot, 'etc/passwd'), 'new:x:12710:12710::/:/bin/false\n');
         assert.strictEqual(pickFetchUid(uo), 12716, 'taken: the next free (12714/15 run, 12710 in passwd)');
-        assert.strictEqual(fs.readFileSync(path.join(fsRoot, 'var/opt/mgu-uplink/uids.d/jap-ridetube-d'), 'utf8'), '12716\n');
+        assert.strictEqual(fs.readFileSync(path.join(fsRoot, 'var/opt/mgu-uplink/uids.d/driveview-d'), 'utf8'), '12716\n');
         put(path.join(fsRoot, 'mainapp21/config/base.json'), JSON.stringify({ usableUidsAndGids: { min: 20000, max: 29999 } }));
         fs.unlinkSync(path.join(uo.stateDir, 'uids.json'));
         assert.strictEqual(pickFetchUid(uo), null, 'two configs, neither HMI running: unknown');
@@ -2124,8 +2124,8 @@ async function main() {
         ['sign-in: ', 'connect {', 'listening on '].forEach((x) => assert.ok(d.ring.some((l) => l.indexOf(x) > 0), x + ' (Account, Audio, the daemon) not in the ring: ' + d.ring.length));
         assert.ok(d.ring.every((l) => /^\d{4}-\d\d-\d\dT[\d:.]+Z /.test(l)) && d.ring.length <= 1500);
         c.clear();
-        c.send({ cmd: 'send_logs', app: '0.3.12' });   // (the fake youtube.com answers 404: the relay is not there)
-        assert.deepStrictEqual(await c.waitFor((x) => /^logs_/.test(x.ev)), { ev: 'logs_error', msg: 'failed' });
+        c.send({ cmd: 'send_logs', app: '0.1.0' });
+        assert.deepStrictEqual(await c.waitFor((x) => /^logs_/.test(x.ev)), { ev: 'logs_error', msg: 'closed' });
     });
 
     // ---- send_logs through the real fetch helper to a fake relay on 127.0.0.1 (MGU_YT_REPORT_URL)
@@ -2869,7 +2869,7 @@ async function main() {
     });
 
     await t('100 videos per list; the worst-case feed line (100 items + 8 shelves of 12) stays under the app\'s 1 MiB MAX_LINE', async () => {
-        const MAX_LINE = 1 << 20;   // apps/jap_ridetube/yt.js
+        const MAX_LINE = 1 << 20;   // apps/driveview/yt.js
         // the longest text JSON can make: 100 control characters, each written as \u00XX (6 bytes)
         const big = new Array(101).join('\u0001'), part = { lineItemRenderer: { text: { simpleText: big } } };
         const id = (n) => 'W' + ('000000000' + n).slice(-10);
@@ -3269,7 +3269,7 @@ async function main() {
     const chowns = [];
     const recordChown = (fail) => { chowns.length = 0; fs.chownSync = (p, u, g) => { chowns.push([p, u, g]); if (fail === true || fail === u) throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); }; };
     const wroot = path.join(tmp, 'wp3'), wcache = path.join(wroot, 'cache'), wlogs = [];
-    const reg = path.join(wroot, 'oap', 'oap_12201', 'data', 'apps', 'jap_ridetube.json');
+    const reg = path.join(wroot, 'oap', 'oap_12201', 'data', 'apps', 'driveview.json');
     mkdirp(path.dirname(reg)); mkdirp(wcache);
     const wsock = path.join(tmp, 'w3.sock');
     const modeOf = (p) => fs.statSync(p).mode & 0o777;
@@ -3281,7 +3281,7 @@ async function main() {
         accountFile: path.join(wroot, 'account.json'), stateDir: path.join(wroot, 'state'), log: (m) => wlogs.push(m) });
 
     await t('WP3 registry: trusted only when MainApp (or root) owns every part, no symlink, not world-writable', async () => {
-        fs.writeFileSync(reg, JSON.stringify({ appId: 'jap_ridetube', userId: 23456 }));
+        fs.writeFileSync(reg, JSON.stringify({ appId: 'driveview', userId: 23456 }));
         assert.strictEqual(ds.regOk(reg), true);
         const other = new Daemon({ oapRoot: path.join(wroot, 'oap'), mgrUid: process.getuid() + 1, mainapps: wmain, ytRequest: fakeYt,
             accountFile: path.join(wroot, 'acct-x.json'), stateDir: path.join(wroot, 'state-x'), log: () => {} });
@@ -3297,7 +3297,7 @@ async function main() {
         assert.strictEqual(ds.appUid(), 23456);
     });
     await t('WP3 socket: owner and mode from MainApp\'s registry (<app uid>:root 0600)', async () => {
-        fs.writeFileSync(reg, JSON.stringify({ appId: 'jap_ridetube', userId: 23456 }));
+        fs.writeFileSync(reg, JSON.stringify({ appId: 'driveview', userId: 23456 }));
         recordChown(false);
         try {
             ds.start();
@@ -3314,7 +3314,7 @@ async function main() {
         try {
             await sleep(250);
             assert.deepStrictEqual(chowns, [], 'nothing re-applied while the uid stays');
-            fs.writeFileSync(reg, JSON.stringify({ appId: 'jap_ridetube', userId: 23457 }));
+            fs.writeFileSync(reg, JSON.stringify({ appId: 'driveview', userId: 23457 }));
             await waitUntil(() => chowns.length, 250);
             assert.deepStrictEqual(chowns, [[wsock, 23457, 0]]);
             assert.strictEqual(modeOf(wsock), 0o600);
@@ -4272,7 +4272,7 @@ async function main() {
             rows.forEach((e) => assert.deepStrictEqual([Object.keys(e), typeof e.ok, typeof e.text], [['ev', 'key', 'ok', 'text'], 'boolean', 'string'], JSON.stringify(e)));
             const k = byKey(evs);
             assert.deepStrictEqual(H.KEYS.filter((n) => !k[n].ok), ['socket'], 'all well but the socket (no lock info yet): ' + JSON.stringify(rows));
-            assert.strictEqual(k.service.text, 'jap-ridetube-d ' + VERSION);
+            assert.strictEqual(k.service.text, 'driveview-d ' + VERSION);
             assert.strictEqual(k.node.text, 'Node ' + process.version + ' runs the service');
             assert.strictEqual(k.node22.text, 'jap-node22 v22.23.4');
             assert.strictEqual(k.python.text, 'mgu-python: Python 3.12.7');
@@ -4302,7 +4302,7 @@ async function main() {
             assert.strictEqual(byKey(await health(hd())).tls.text, 'no TLS to youtube.com: wrong clock: 2030-01-01');
             fs.writeFileSync(hctl, 'ok');
             x.sockUid = 23457;
-            assert.deepStrictEqual(byKey(await health(x)).socket, { ev: 'health', key: 'socket', ok: true, text: 'control socket: the RideTube app only' });
+            assert.deepStrictEqual(byKey(await health(x)).socket, { ev: 'health', key: 'socket', ok: true, text: 'control socket: the MyTube app only' });
             x.sockUid = 0;
             assert.deepStrictEqual(byKey(await health(x)).socket, { ev: 'health', key: 'socket', ok: true, text: 'control socket: root only' });
             x.sockUid = null;
@@ -4384,7 +4384,7 @@ async function main() {
         await t('health in send_logs: the block ends the report\'s log, every key, through redactLog; no health event reaches the app', async () => {
             fs.writeFileSync(hctl, 'hostile');
             let body = null;
-            const x = hd({ ytRequest: async (m, u, h, b) => { body = b; return { status: 200, body: JSON.stringify({ id: 'ABC123' }) }; } });
+            const x = hd({ reportUrl: 'http://127.0.0.1:1', ytRequest: async (m, u, h, b) => { body = b; return { status: 200, body: JSON.stringify({ id: 'ABC123' }) }; } });
             const evs = [];
             x.emit = (e) => evs.push(e);
             x.log('ytfetch: fetch KnownVid001 done');
@@ -4393,7 +4393,7 @@ async function main() {
             const ls = body.log.split('\n'), at = ls.indexOf('--- health');
             assert.ok(at > 0, 'a health block');
             assert.deepStrictEqual(ls.slice(at + 1).map((l) => l.split(' ')[1]), H.KEYS, 'each key, in order, last in the log');
-            assert.ok(ls[at + 1] === 'health service ok jap-ridetube-d ' + VERSION, ls[at + 1]);
+            assert.ok(ls[at + 1] === 'health service ok driveview-d ' + VERSION, ls[at + 1]);
             assert.strictEqual(ls[at + 8], 'health dns FAIL DNS for youtube.com: failed');
             NO.forEach((s) => assert.ok(body.log.indexOf(s) < 0, s + ' in the report'));
             const b = x.report('0.4.0', [{ key: 'tls', ok: false, text: 'via 81.82.83.84 to KnownVid001' }]);
@@ -4518,7 +4518,7 @@ async function main() {
                 cacheDir: path.join(xdir, 'cache'), logDir: xdir, stateDir: path.join(xdir, 'state'), accountFile: path.join(xdir, 'account.json'),
                 sock: path.join(tmp, 'someip.sock'), noSetuid: true, spare: false, ytRequest: fakeYt, healthMs: 1500, log: (m) => logs.push(m) });
             x.start();
-            const SAY = 'This car\'s software (I_21w12.2-1-4) does not offer the audio connection RideTube uses';
+            const SAY = 'This car\'s software (I_21w12.2-1-4) does not offer the audio connection MyTube uses';
             await waitUntil(() => x.audio.unsupported === SAY, 2000);
             await sleep(400);   // ~10 more tries
             assert.deepStrictEqual(logs.filter((l) => /someip not ready/.test(l)), ['someip not ready: ' + SAY + ' (CommandControl not available)']);
@@ -4659,7 +4659,7 @@ async function main() {
             assert.deepStrictEqual(chowns9, [[rsock, process.getuid() || 1, 0]]);
             const page = await req('GET', '/');
             assert.strictEqual(page.status, 200);
-            assert.ok(/RideTube remote/.test(page.text) && !/(src|href)="?https?:/.test(page.text), 'the page, no external assets');
+            assert.ok(/MyTube remote/.test(page.text) && !/(src|href)="?https?:/.test(page.text), 'the page, no external assets');
             assert.ok(/script-src 'sha256-[A-Za-z0-9+/=]+'/.test(page.headers['content-security-policy']) && page.headers['cache-control'] === 'no-store', 'CSP with the script hash, no-store');
             assert.ok(page.text.indexOf(token) < 0, 'the page itself carries no token');
         });
@@ -4780,7 +4780,7 @@ async function main() {
             const want = Object.keys(keys).sort();
             assert.ok(want.length > 25 && want.indexOf('Too fast: wait a moment') >= 0 && want.indexOf('Send to the car') >= 0, want.join('|'));
             const strings = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'remote-strings.json'), 'utf8'));
-            assert.deepStrictEqual(Object.keys(strings).sort(), LANGS.filter((l) => l !== 'en').sort(), 'every RideTube language but English (the keys)');
+            assert.deepStrictEqual(Object.keys(strings).sort(), LANGS.filter((l) => l !== 'en').sort(), 'every MyTube language but English (the keys)');
             LANGS.filter((l) => l !== 'en').forEach((l) => {
                 assert.deepStrictEqual(Object.keys(strings[l]).sort(), want, l + ': every phone word, no stale one');
                 Object.keys(strings[l]).forEach((k) => assert.ok(strings[l][k].trim() && strings[l][k] !== k, l + ': ' + k));
@@ -4907,7 +4907,7 @@ async function main() {
             assert.strictEqual(pickUid(wo, 'web'), 59999, 'taken since: the next one down');
             fs.writeFileSync(path.join(wo.stateDir, 'uids.json'), JSON.stringify({ fetch: 59999, web: 59999 }));
             assert.strictEqual(pickUid(wo, 'web'), 59998, 'never the fetch uid');
-            assert.strictEqual(fs.readFileSync(path.join(fsRoot, 'var/opt/mgu-uplink/uids.d/jap-ridetube-d'), 'utf8').trim() !== '59998', true);
+            assert.strictEqual(fs.readFileSync(path.join(fsRoot, 'var/opt/mgu-uplink/uids.d/driveview-d'), 'utf8').trim() !== '59998', true);
             fs.writeFileSync(path.join(wo.stateDir, 'uids.json'), JSON.stringify({ fetch: 61000, web: 59998 }));
             assert.strictEqual(pickFetchUid(wo), 61000, 'a fetch uid kept from before 0.5.0 above the web range: kept (no re-pick)');
             fs.writeFileSync(path.join(wo.stateDir, 'uids.json'), JSON.stringify({ fetch: 30000, web: 61000 }));

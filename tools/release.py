@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Lays out the MGU Store catalog of this repository in dist/release/: catalog.json, the app's OAP package
 (without node_modules/oap-sdk: the head unit makes it from an app already on the car), the tool kits (the service, Full-width touch),
-jap-node22 (which jap-ridetube-d requires) and the app icon. Upload every file of dist/release/ as an asset of a GitHub
+jap-node22 (which driveview-d requires) and the app icon. Upload every file of dist/release/ as an asset of a GitHub
 release tagged `catalog`.
 
 jap-node22 is the JustAnotherPU/mgu-apps artifact byte for byte (same id, version, file), so this catalog installs
@@ -9,9 +9,9 @@ RideTube on its own; it is never built here. It is taken from --node22 (a path o
 clone next to this one (dist/, as its tools/jap-node22/build.sh leaves it), else the mgu-apps `catalog` release; either
 way it must match the pinned size and sha256 (NODE22) or nothing is written.
 
-Build first:  python3 kit/tools/build.py jap_ridetube                      (dist/jap_ridetube@<v>.tgz)
+Build first:  python3 kit/tools/build.py driveview                      (dist/driveview@<v>.tgz)
               (cd native/ytdec && make target)
-              (cd native/jap-ridetube-d && MGU_STORE=... ./build.sh)      (its dist/)
+              (cd native/driveview-d && MGU_STORE=... ./build.sh)      (its dist/)
 Then:         python3 tools/release.py [--base URL] [--node22 PATH|URL]
 --base: where the car downloads the assets from; default the public release download of the `catalog`
 release. For a private repository, list the assets' API URLs instead (docs/PUBLISHING.md of the Store).
@@ -19,9 +19,9 @@ release. For a private repository, list the assets' API URLs instead (docs/PUBLI
 import argparse, gzip, hashlib, io, json, os, re, shutil, sys, tarfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-REPO = 'JustAnotherPU/ridetube'
-APP = 'jap_ridetube'
-TOOLS = ('jap-ridetube-d', 'mgu-render-id7-touch')
+REPO = 'AzureSwallow/bmw-mytube'
+APP = 'driveview'
+TOOLS = ('driveview-d', 'mgu-render-id7-touch')
 OPTIONAL = ('mgu-render-id7-touch',)   # offered beside RideTube, never required (RideTube adapts without it)
 # mgu-apps' published jap-node22 (its catalog release asset, 2026-11-04) and its catalog entry (release/catalog.js there)
 NODE22 = {'version': '22.23.4', 'size': 49203293, 'sha256': 'c62a8e2a3803b858b4d1020cb19746c8bd9ae8b753145f80c5adf7d781692743',
@@ -96,12 +96,12 @@ def main():
 
     app = json.load(open(os.path.join(ROOT, 'apps', APP, 'app.json')))
     tools = {t: json.load(open(os.path.join(ROOT, 'native', t, 'component.json'))) for t in TOOLS}
-    if tools['jap-ridetube-d']['requires'].get('jap-node22') != NODE22['version']:
-        sys.exit('release.py: jap-ridetube-d requires jap-node22 %s, NODE22 pins %s'
-                 % (tools['jap-ridetube-d']['requires'].get('jap-node22'), NODE22['version']))
+    if tools['driveview-d']['requires'].get('jap-node22') != NODE22['version']:
+        sys.exit('release.py: driveview-d requires jap-node22 %s, NODE22 pins %s'
+                 % (tools['driveview-d']['requires'].get('jap-node22'), NODE22['version']))
     # ytd.js BUILT: a head unit clock before it skips the certificate dates, so a day still ahead would do that on a
     # car whose clock is right
-    built = re.search(r"^const BUILT = '(\d{4}-\d\d-\d\d)';", open(os.path.join(ROOT, 'native', 'jap-ridetube-d', 'ytd.js')).read(), re.M)
+    built = re.search(r"^const BUILT = '(\d{4}-\d\d-\d\d)';", open(os.path.join(ROOT, 'native', 'driveview-d', 'ytd.js')).read(), re.M)
     if not built or built.group(1) > time.strftime('%Y-%m-%d', time.gmtime()):
         sys.exit("release.py: ytd.js BUILT must be today's date (UTC) or earlier: %s" % (built and built.group(1)))
     pkg = os.path.join(ROOT, 'dist', '%s@%s.tgz' % (APP, app['version']))
@@ -125,7 +125,7 @@ def main():
     comps = [{
         'id': APP, 'kind': 'app', 'title': app['title'], 'description': app['description'], 'version': app['version'],
         'artifact': artifact(os.path.join(out, os.path.basename(pkg)), a.base),
-        'requires': {'jap-ridetube-d': tools['jap-ridetube-d']['version'], 'mgu-render': '0.6.11', 'mgu-inputgate': '1.0.0'},
+        'requires': {'driveview-d': tools['driveview-d']['version'], 'mgu-render': '0.6.11', 'mgu-inputgate': '1.0.0'},
         'uninstallable': True, 'mguHmi': ['ID7'], 'icon': icon, 'iconSha256': sha256(os.path.join(out, icon)),
     }]
     for t, c in tools.items():

@@ -1,8 +1,8 @@
 'use strict';
 // SPDX-License-Identifier: GPL-3.0-or-later
-// jap-ridetube-d daemon (RideTube): plays a video on the MGU. Audio goes through BMW's
+// driveview-d daemon (MyTube): plays a video on the MGU. Audio goes through BMW's
 // MediaPlayer over SOME/IP, video through
-// ytdec, paced by the MediaPlayer clock. The app talks to it on /run/jap-ridetube-d/ctl.sock (JSON
+// ytdec, paced by the MediaPlayer clock. The app talks to it on /run/driveview-d/ctl.sock (JSON
 // lines; README.md has the protocol). Node 8: no ?. / ?? / catch without binding.
 // 0.1.6: feed{which, items, shelves:[{title, items}]}, items carry meta (the tile's second line).
 // The car fetches (ytfetch.py), searches (InnerTube) and makes thumbs (thumb.js) itself, all as the fetch uid; playback starts while the video is still being fetched.
@@ -26,7 +26,7 @@ const MEDIA_FILES = ['audio.m4a', 'index.bin', 'video.h264'];
 const VIDEO_DIR_MODE = 0o711;
 // thumb.rgba length -> [w, h]: 160x90 in caches from older proxies, 320x180 since 0.1.6
 const THUMB_SIZES = { 57600: [160, 90], 230400: [320, 180] };
-const VERSION = '0.5.9';   // component.json's (test_ytd.js checks): sent with a log report
+const VERSION = '0.1.0';   // component.json's (test_ytd.js checks): sent with a log report
 // the day this build was released (UTC), bumped with VERSION at each release (tools/release.py refuses one in the
 // future). A head unit clock before it is provably wrong: only then does TLS skip the certificate dates (certTime)
 const BUILT = '2026-11-29';
@@ -35,7 +35,7 @@ const BUILT = '2026-11-29';
 const CAPS = ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask'];
 const LANG_RE = /^[a-z]{2}$/, REGION_RE = /^[A-Z]{2}$/;   // hello's lang ("ru") and region ("RU")
 // the log relay (send_logs posts <REPORT_URL>/v1/report): the only place reports go. MGU_YT_REPORT_URL or opts.reportUrl override it
-const REPORT_URL = 'https://ridetube-logs.ridetube-relay.workers.dev';
+const REPORT_URL = '';
 const RING_MAX = 1500, REPORT_MAX = 200 * 1024, OS_MAX = 2048; // log lines kept for a report; its log and os caps (bytes)
 
 function defaults() {
@@ -52,16 +52,16 @@ function defaults() {
         someipGenCmd: [process.execPath, __filename, '--someip-gen'],
         someipRetryMs: 5000, // the SOME/IP services not up yet (boot): tried again after this
         ytdec: env.MGU_YT_YTDEC || path.join(here, 'ytdec'),
-        cacheDir: env.MGU_YT_CACHE || '/var/opt/jap-ridetube-d/cache',
-        logDir: env.MGU_YT_LOGDIR || '/var/opt/jap-ridetube-d/log',
-        sock: env.MGU_YT_SOCK || '/run/jap-ridetube-d/ctl.sock',
+        cacheDir: env.MGU_YT_CACHE || '/var/opt/driveview-d/cache',
+        logDir: env.MGU_YT_LOGDIR || '/var/opt/driveview-d/log',
+        sock: env.MGU_YT_SOCK || '/run/driveview-d/ctl.sock',
         sockGid: 12202, // tm_oap_app
-        accountFile: env.MGU_YT_ACCOUNT || '/var/opt/jap-ridetube-d/state/account.json',
+        accountFile: env.MGU_YT_ACCOUNT || '/var/opt/driveview-d/state/account.json',
         reportUrl: env.MGU_YT_REPORT_URL || REPORT_URL,
         reportTimeoutMs: 30000,
         ytRequest: null,     // null: each request in a child as the fetch uid (fetchRequest)
         // the fetch uid's pick (pickFetchUid) and the helper it runs
-        stateDir: env.MGU_YT_STATE || '/var/opt/jap-ridetube-d/state',
+        stateDir: env.MGU_YT_STATE || '/var/opt/driveview-d/state',
         etcDir: '/etc',
         oapRoot: '/var/opt/public/oap',
         mgrUid: 12201,       // MainApp's uid: its registry must be owned by it (or root)
@@ -78,7 +78,7 @@ function defaults() {
         warmMs: 600000,      // ... for this long after the app's last command
         infoMaxMs: 1500000,
         leaseFile: '/run/mgu-uplink/lease.json',
-        storeConf: proxy.STORE_CONF,   // the MGU Store's settings: its `proxy` line carries RideTube's traffic too (proxy.js)
+        storeConf: proxy.STORE_CONF,   // the MGU Store's settings: its `proxy` line carries MyTube's traffic too (proxy.js)
         ytdlpFirstMs: 120000,      // yt-dlp updates (ytfetch.py update): looked for this long after start,
         ytdlpEveryMs: 86400000,    // ... then once a day,
         ytdlpRetryMs: 3600000,     // ... an hour after a failed look, and after a failed play once this long has passed
@@ -108,7 +108,7 @@ function defaults() {
         // the video at most streamAheadMs past playback and punches it streamBehindMs behind (both cut to ~48 MiB at the
         // format's bitrate); a seek outside the window, or playback streamJumpMs past what is fetched (a dropped link),
         // starts the video's fetch again at that point.
-        ramDir: env.MGU_YT_RAM || '/run/jap-ridetube-media',
+        ramDir: env.MGU_YT_RAM || '/run/driveview-media',
         ramCheck: true,      // ramDir must be a tmpfs mount point itself (/proc/mounts), never a folder on /run or /dev/shm; tests turn it off
         streamAheadMs: 120000,
         streamBehindMs: 45000,
@@ -274,10 +274,10 @@ function pruneCache(cacheDir, keep, protect, log, rm, saved) {
 
 // ---------------------------------------------------------------- the fetch uid
 // mgu-uplink lets out only the uids it lists, never root: every youtube.com request runs in a child
-// as our own "fetch" uid, which the uplink learns from uids.d/jap-ridetube-d (written here, and by the deploy
+// as our own "fetch" uid, which the uplink learns from uids.d/driveview-d (written here, and by the deploy
 // tool from state/internet-uids). Picked as mgu-updater's js/uids.js picks its own: the lowest free
 // number above MainApp's app uid ranges, kept in state/uids.json while nothing else holds it.
-const SELF = 'jap-ridetube-d';
+const SELF = 'driveview-d';
 const MAX_UID = 60000; // login.defs UID_MAX
 const MAINAPPS = [{ root: '/usr/lib/oap-mainapp', hmi: 'HmiMain3D' }, { root: '/usr/lib/oap-mainapp21', hmi: 'Hmi8' }];
 const lines = (f) => { try { return fs.readFileSync(f, 'utf8').split('\n'); } catch (e) { return []; } };
@@ -1194,7 +1194,7 @@ Audio.prototype.fromCatalog = function (keys) {
 Audio.prototype.why = function (e) {
     const f = this.from || {};
     const guess = IFACES.some((i) => f[i.key] === 'built-in');
-    this.unsupported = guess ? 'This car\'s software (' + osVersion(this.opts.etcDir) + ') does not offer the audio connection RideTube uses' : null;
+    this.unsupported = guess ? 'This car\'s software (' + osVersion(this.opts.etcDir) + ') does not offer the audio connection MyTube uses' : null;
     return this.unsupported ? this.unsupported + ' (' + e.message + ')' : e.message;
 };
 // "CommandControl from catalog, MediaPlayer from MainApp; MainApp v8.3.2-pr-847.1" (the health check's audio row), '' before
@@ -1513,7 +1513,7 @@ Daemon.prototype.proxySetting = function () {
         if (this.proxyKey !== undefined) this.dropSpare();
         this.proxyKey = key;
         this.log('network: ' + (!s ? 'direct' : s.error ? s.error : 'through ' + s.proxy.kind + ' ' + s.proxy.label) + (s ? ' (the Store\'s proxy setting)'
-            : this.proxyMode() === 'off' ? ' (the Store\'s proxy is off in RideTube)' : ''));
+            : this.proxyMode() === 'off' ? ' (the Store\'s proxy is off in MyTube)' : ''));
     }
     // the app's switch follows the Store until the user flips it: told when a proxy is set or cleared there
     const set = raw !== null;
@@ -1598,7 +1598,7 @@ Daemon.prototype.loadSegments = async function (c) {
         const pre = require('crypto').createHash('sha256').update(c.id).digest('hex').slice(0, 4);
         const url = this.opts.sponsorBlock + pre + '?categories=' + encodeURIComponent(JSON.stringify(this.opts.sbCategories)) + '&actionTypes=' + encodeURIComponent('["skip"]');
         let r;
-        try { r = await this.opts.ytRequest('GET', url, { 'User-Agent': 'jap-ridetube-d (BMW head unit)' }, null, 8000); } catch (e) { this.log('sponsorblock: ' + e.message); return; }
+        try { r = await this.opts.ytRequest('GET', url, { 'User-Agent': 'driveview-d (BMW head unit)' }, null, 8000); } catch (e) { this.log('sponsorblock: ' + e.message); return; }
         segs = [];
         if (r.status === 200) {
             let all = [];
@@ -1755,7 +1755,8 @@ Daemon.prototype.prefetch = function (id) {
     this.keepWarm(); // the play after this lookup finds a spare, not a cold start (the 5 s poll was too late)
     const x = this.extracting = { id: id, child: child, done: null };
     x.done = new Promise((r) => child.on('close', r)).then(() => {
-        if (this.extracting === x) this.extracting = null;
+        if (this.extracting !== x) return;
+        this.extracting = null;
         const n = this.nextPrefetch;
         this.nextPrefetch = null;
         if (n) this.prefetch(n);
@@ -1895,11 +1896,11 @@ Daemon.prototype.listen = function () {
         this.log('listening on ' + sock);
     });
 };
-// the uid MainApp's registry gives RideTube's app (apps/jap_ridetube.json userId), null if it cannot be read or is
+// the uid MainApp's registry gives MyTube's app (apps/driveview.json userId), null if it cannot be read or is
 // not an app's: an integer (or all-digit string) inside MainApp's app uid ranges (unchecked while those are unknown),
 // never the fetch uid
 Daemon.prototype.appUid = function () {
-    const f = path.join(this.opts.oapRoot, 'oap_12201', 'data', 'apps', 'jap_ridetube.json');
+    const f = path.join(this.opts.oapRoot, 'oap_12201', 'data', 'apps', 'driveview.json');
     const e = this.regOk(f) ? readJson(f) : null;
     const v = e && e.userId;
     const u = typeof v === 'number' || typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : NaN;
@@ -1919,7 +1920,7 @@ Daemon.prototype.knownAppUid = function () {
     const u = this.appUid();
     if (u === null && this.lastAppUid !== null && this.appRemoved()) {
         // uninstalled (or mid-reinstall): its old uid may go to another app, so root only until an entry comes back
-        if (!this.regGone) this.log('ctl.sock: RideTube is no longer in MainApp\'s registry: root only');
+        if (!this.regGone) this.log('ctl.sock: MyTube is no longer in MainApp\'s registry: root only');
         this.regGone = true;
         return 0;
     }
@@ -1939,10 +1940,10 @@ Daemon.prototype.knownAppUid = function () {
     }
     return u;
 };
-// true when MainApp's apps folder lists fine and has no jap_ridetube.json (a read error is not a removal)
+// true when MainApp's apps folder lists fine and has no driveview.json (a read error is not a removal)
 Daemon.prototype.appRemoved = function () {
     const d = path.join(this.opts.oapRoot, 'oap_12201', 'data', 'apps');
-    try { return this.regOk(d) && fs.readdirSync(d).indexOf('jap_ridetube.json') < 0; }
+    try { return this.regOk(d) && fs.readdirSync(d).indexOf('driveview.json') < 0; }
     catch (e) { return false; }
 };
 // every app can write /var/opt/public/oap (group mgu_persist), so one could rename oap_12201 and plant its own
@@ -2097,7 +2098,7 @@ Daemon.prototype.hello = function (m) {
     this.clockSaid = clk;
     if (clk) this.log('clock wrong (' + clk + '): certificate dates not checked');
     // WP8: `stream` only where the videos go to RAM (a car without a tmpfs keeps them on flash, as before)
-    const caps = CAPS.slice().concat(this.ram ? ['stream'] : []);
+    const caps = CAPS.slice().concat(this.ram ? ['stream'] : [], this.opts.reportUrl ? ['logs'] : []);
     this.emit(Object.assign({ ev: 'hello', service: VERSION, caps: caps }, clk ? { clock: clk } : {}));
     return this.emit({ ev: 'gemini', set: !!this.geminiKey() });
 };
@@ -2416,7 +2417,7 @@ Daemon.prototype.geminiSummary = async function (id, lang, gk) {
         + 'then 4 to 8 short points, each on its own line starting with "- ". Plain text only: no markdown, no emoji, no title.';
     const body = { contents: [{ parts: [{ fileData: { fileUri: 'https://www.youtube.com/watch?v=' + id } }, { text: prompt }] }],
         generationConfig: { maxOutputTokens: 8192, mediaResolution: 'MEDIA_RESOLUTION_LOW' } };
-    const r = await this.opts.ytRequest('POST', this.opts.geminiUrl || GEMINI_URL, { 'x-goog-api-key': gk, 'User-Agent': 'jap-ridetube-d' }, body, SUMMARY_MS);
+    const r = await this.opts.ytRequest('POST', this.opts.geminiUrl || GEMINI_URL, { 'x-goog-api-key': gk, 'User-Agent': 'driveview-d' }, body, SUMMARY_MS);
     let j = null;
     try { j = JSON.parse(r.body); } catch (e) { /* not JSON */ }
     if (this.gkey !== gk) return undefined;
@@ -2920,13 +2921,14 @@ Daemon.prototype.report = function (app, health) {
     const red = (ls) => redactLog(ls.join('\n'), k, salt, this.opts.cacheDir).split('\n');
     const ytdec = tailLines(path.join(this.opts.logDir, 'ytdec.log'), 300);
     const hl = (health || []).map((h) => 'health ' + h.key + ' ' + (h.ok ? 'ok' : 'FAIL') + ' ' + h.text);
-    const log = ['--- ytdec.log, last ' + ytdec.length + ' lines'].concat(ytdec, ['--- jap-ridetube-d ' + VERSION + ', last ' + this.ring.length + ' lines'], this.ring,
+    const log = ['--- ytdec.log, last ' + ytdec.length + ' lines'].concat(ytdec, ['--- driveview-d ' + VERSION + ', last ' + this.ring.length + ' lines'], this.ring,
         this.audio.diag.length ? ['--- someip'].concat(this.audio.diag) : [], hl.length ? ['--- health'].concat(hl) : []);
     return { app: /^[\d.]{1,12}$/.test(String(app)) ? String(app) : 'unknown', service: VERSION,
         os: lastBytes(red(lines(path.join(this.opts.etcDir, 'os-release')).slice(0, 5)), OS_MAX).join('\n'),
         log: lastBytes(red(log), REPORT_MAX).join('\n') };
 };
 Daemon.prototype.sendLogs = async function (app) {
+    if (!this.opts.reportUrl) return this.emit({ ev: 'logs_error', msg: 'closed' });
     if (this.reporting) return undefined;
     this.reporting = true;
     try {
@@ -2934,7 +2936,7 @@ Daemon.prototype.sendLogs = async function (app) {
         const body = this.report(app, await require('./health.js').run(this, VERSION));
         this.log('logs: sending ' + body.log.length + ' characters');
         const r = await this.opts.ytRequest('POST', String(this.opts.reportUrl).replace(/\/+$/, '') + '/v1/report',
-            { 'User-Agent': 'jap-ridetube-d/' + VERSION }, body, this.opts.reportTimeoutMs);
+            { 'User-Agent': 'driveview-d/' + VERSION }, body, this.opts.reportTimeoutMs);
         let id = null;
         try { id = JSON.parse(r.body).id; } catch (e) { /* not JSON */ }
         if (r.status === 200 && /^[A-Za-z0-9]{4,16}$/.test(String(id))) {
@@ -3029,11 +3031,24 @@ Daemon.prototype.pruneThumbs = function (tdir) {
 // head-up display's list (hudList); at most HUD_NEXT, kept over quality restarts.
 // Every play keeps its start in this.restart until its first tick puts it there; a pause, resume, seek (or fill) sent
 // meanwhile changes it (the last word counts), a stop or another play replaces it.
+Daemon.prototype.markStartup = function (startup, phase) {
+    if (!startup || startup.phases.has(phase)) return;
+    startup.phases.add(phase);
+    const time = process.hrtime(startup.started);
+    this.log('startup ' + phase + '=' + (time[0] * 1000 + Math.round(time[1] / 1e6)) + ' ms');
+};
 Daemon.prototype.play = async function (id, rect, fill, at, quality, skip, restore, noUpscale, next) {
     if (!isVid(id)) return this.emit({ ev: 'error', msg: 'bad id' });
     if (!/^\d{2,4}x\d{2,4}$/.test(String(rect))) rect = '1280x720';
+    const startup = restore ? null : { started: process.hrtime(), phases: new Set() };
     const own = restore || { ms: 0, paused: false, height: qualityHeight(quality, readJson(this.opts.leaseFile)) };
     this.restart = own;
+    this.nextPrefetch = null;
+    if (this.extracting && this.extracting.id !== id) {
+        const child = this.extracting.child;
+        this.extracting = null;
+        child.kill('SIGKILL');
+    }
     // no YouTube position on the tile (Continue watching): ask the account's History, 2.5 s at most, meanwhile the stop
     const ask = !restore && this.opts.resume && !(Number(at) > 10000) && this.account.load()
         ? withTimeout(this.account.resumeAt(id), 2500, 'history').catch((e) => { this.log('resume: ' + e.message); return 0; }) : null;
@@ -3041,6 +3056,7 @@ Daemon.prototype.play = async function (id, rect, fill, at, quality, skip, resto
     if (this.restart !== own) return undefined;   // stopped, or replaced, while the one before stopped
     if (ask) at = await ask;
     if (this.restart !== own) return undefined;
+    if (ask) this.markStartup(startup, 'resume_lookup');
     if (own.fill !== undefined) fill = own.fill;
     const gen = ++this.gen;
     const dir = path.join(this.opts.cacheDir, id);
@@ -3052,6 +3068,7 @@ Daemon.prototype.play = async function (id, rect, fill, at, quality, skip, resto
     try { chapters = mb ? JSON.parse(mb.toString('utf8')).chapters : undefined; } catch (e) { /* none */ }
     this.cur = { id: id, title: meta0.title, durationMs: meta0.duration_s > 0 ? meta0.duration_s * 1000 : undefined, dir: dir, rect: rect, fill: fill, noUpscale: !!noUpscale, gen: gen, height: qualityHeight(quality, readJson(this.opts.leaseFile)),
         skip: Array.isArray(skip) ? skip.filter((x) => typeof x === 'string') : null, chapters: chapters, next: hudNext(next) };
+    this.cur.startup = startup;
     const was = this.positions()[id];
     // the furthest of where it was left here and YouTube's own position (at: another device's): seek there on the first tick
     if (!restore && !own.sought) own.ms = !this.opts.resume ? 0 : Math.max(was && !was.done && was.ms > 10000 ? was.ms : 0, Number(at) > 10000 ? Math.floor(Number(at)) : 0);
@@ -3099,6 +3116,7 @@ Daemon.prototype.play = async function (id, rect, fill, at, quality, skip, resto
         }
         if (gen !== this.gen) return undefined;
     }
+    this.markStartup(startup, 'media_ready');
     try { const now = new Date(); fs.utimesSync(dir, now, now); } catch (e) { /* LRU recency only */ }
     this.sendExtras();
     this.loadSegments(this.cur).catch((e) => this.log('sponsorblock: ' + e));
@@ -3313,12 +3331,14 @@ Daemon.prototype.fetchVideo = function (id, dir, how, at) {
             } else if (m.ev === 'net') {
                 this.log('fetch ' + id + ': ' + (m.ok ? 'the link is back after ' + m.tries + ' tries' : 'no link (' + m.msg + '), trying again'));
             } else if (m.ev === 'meta') {
+                this.markStartup(c.startup, 'stream_lookup');
                 if (m.title) this.cur.title = String(m.title);
                 if (m.duration_s > 0) this.cur.durationMs = m.duration_s * 1000;
                 if (Array.isArray(m.chapters)) this.cur.chapters = m.chapters;
             } else if (m.ev === 'audio') pct(0.7 * (Number(m.pct) || 0));
-            else if (m.ev === 'audio_head' && Number(m.ms) > 0) { if (head === null) { head = Number(m.ms); pct(70); } }
+            else if (m.ev === 'audio_head' && Number(m.ms) > 0) { if (head === null) { this.markStartup(c.startup, 'audio_ready'); head = Number(m.ms); pct(70); } }
             else if (m.ev === 'audio_ready') {
+                this.markStartup(c.startup, 'audio_ready');
                 audio = true;
                 pct(70);
                 if (started) this.onFullAudio();
@@ -3862,7 +3882,7 @@ Daemon.prototype.recover = async function () {
 // A player without createPlaylist (the built-in description, older firmware) or that refuses it: logged once, the list
 // is not asked again until the service restarts, and playback goes on as before.
 // The head-up display's top line, "Online source", is the car's own label for this player slot: setDeviceInfoName was
-// answered OK but left deviceInfo's name empty (type INT_MASS_STORAGE, set by the player), so RideTube does not set it.
+// answered OK but left deviceInfo's name empty (type INT_MASS_STORAGE, set by the player), so MyTube does not set it.
 Daemon.prototype.hudList = async function () {
     const mp = this.audio.mp, c = this.cur;
     if (!mp || !c || this.hudOff) return;
@@ -3893,6 +3913,7 @@ Daemon.prototype.spawnYtdec = function (seekMs) {
     args.push('--log', path.join(this.opts.logDir, 'ytdec.log'));
     let child;
     try {
+        this.markStartup(c.startup, 'decoder_launch');
         child = cp.spawn(this.opts.ytdec, args, { stdio: ['pipe', 'pipe', 'ignore'] });
     } catch (e) {
         return this.ytdecDied(null, 'spawn: ' + e.message);
@@ -3932,11 +3953,13 @@ Daemon.prototype.onYtdecLine = function (child, l) {
     let m;
     try { m = JSON.parse(l); } catch (e) { return; }
     if (m.ev === 'stats') {
+        if (m.shown > 0 && this.cur) this.markStartup(this.cur.startup, 'decoder_frame_sample');
         if (typeof m.decoded === 'number' && m.decoded !== this.lastDecoded) {
             this.lastDecoded = m.decoded;
             this.lastProgress = Date.now(); this.played = 0;
         }
     } else if (m.ev === 'ready') {
+        if (this.cur) this.markStartup(this.cur.startup, 'decoder_ready');
         this.lastProgress = Date.now(); this.played = 0;
     } else if (m.ev === 'eof') {
         this.eof = true;

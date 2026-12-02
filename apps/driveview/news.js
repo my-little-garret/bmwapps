@@ -31,7 +31,7 @@ const NOTES = {
         'In the player, the touchpad shows its pointer and two fingers scroll Comments and Ask',
     ],
 };
-const TITLE = 'What\'s new in RideTube {version}';
+const TITLE = 'What\'s new in MyTube {version}';
 
 const series = (v) => String(v).split('.').slice(0, 2).join('.');
 /**

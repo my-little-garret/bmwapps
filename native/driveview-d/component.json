@@ -1,10 +1,10 @@
 {
-  "id": "jap-ridetube-d",
+  "id": "driveview-d",
   "kind": "tool",
-  "version": "0.5.9",
+  "version": "0.1.0",
   "license": "GPL-3.0-or-later",
-  "title": "RideTube service",
-  "description": "The car side of RideTube, an unofficial client for YouTube: yt-dlp (from its official release, run in mgu-python) fetches as the daemon's own internet uid; search, feeds and thumbnails on the car (jap-node22); audio through the BMW MediaPlayer, video decoded by ytdec into the mgu-render video layer; TV device sign-in; controlled by the RideTube app over /run/jap-ridetube-d/ctl.sock",
+  "title": "MyTube service",
+  "description": "The car side of MyTube, an unofficial client for YouTube: yt-dlp (from its official release, run in mgu-python) fetches as the daemon's own internet uid; search, feeds and thumbnails on the car (jap-node22); audio through the BMW MediaPlayer, video decoded by ytdec into the mgu-render video layer; TV device sign-in; controlled by the MyTube app over /run/driveview-d/ctl.sock",
   "requires": {
     "mgu-deploy": "0.7.0",
     "mgu-python": "1.0.2",
@@ -50,7 +50,7 @@
     },
     {
       "path": "ytdec",
-      "from": "build/ytdec",
+      "from": "prebuilt/ytdec",
       "mode": "0755"
     },
     {
@@ -60,12 +60,12 @@
     },
     {
       "path": "ytdlp.pyz",
-      "from": "build/ytdlp.pyz",
+      "from": "prebuilt/ytdlp.pyz",
       "mode": "0644"
     },
     {
       "path": "oapgen.js",
-      "from": "../../kit/tools/oapgen/gen.js",
+      "from": "oapgen.js",
       "mode": "0644"
     },
     {
@@ -90,12 +90,12 @@
     },
     {
       "path": "LICENSE",
-      "from": "../../LICENSE",
+      "from": "LICENSE",
       "mode": "0644"
     },
     {
       "path": "THIRD_PARTY_LICENSES",
-      "from": "../../THIRD_PARTY_LICENSES",
+      "from": "THIRD_PARTY_LICENSES",
       "mode": "0644"
     }
   ],
@@ -104,13 +104,13 @@
   ],
   "units": [
     {
-      "name": "jap-ridetube-d.service",
-      "from": "systemd/jap-ridetube-d.service"
+      "name": "driveview-d.service",
+      "from": "systemd/driveview-d.service"
     }
   ],
   "enable": [
     {
-      "unit": "jap-ridetube-d.service",
+      "unit": "driveview-d.service",
       "target": "multi-user.target"
     }
   ],
@@ -118,9 +118,9 @@
     "ytdec"
   ],
   "recmgr": [
-    "jap-ridetube-d"
+    "driveview-d"
   ],
   "restart": [
-    "jap-ridetube-d.service"
+    "driveview-d.service"
   ]
 }

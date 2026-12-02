@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /**
  * remote.js - the phone remote (0.4.1, cap remote): a passenger's phone on the car's own Wi-Fi hotspot opens a page
- * served by the car and sends a YouTube link (played) or a search to the RideTube app. Nothing is hosted outside the
+ * served by the car and sends a YouTube link (played) or a search to the MyTube app. Nothing is hosted outside the
  * car. Node 8. The design follows the MGU Store's phone page (mgu-updater js/web.js, GPL-3.0-or-later), reimplemented.
  *
  * In the daemon (root):  const rc = new Remote(opts, hooks)
@@ -50,21 +50,21 @@ const http = require('http');
 const crypto = require('crypto');
 const cp = require('child_process');
 
-const TAG = 'jap-ridetube-d-remote';
+const TAG = 'driveview-d-remote';
 const ID_RE = /^[A-Za-z0-9_-]{11}$/;   // ytd.js's ID_RE (root checks again with that one)
 const TOKEN_RE = /^Bearer ([0-9a-f]{32})$/;
 const IFACE_RE = /^[A-Za-z0-9_.-]{1,15}$/;
 const GEMINI_KEY_RE = /^AIza[0-9A-Za-z_-]{35}$/;   // a Gemini API key pasted on the phone: saved for the video summary, never searched
 const Q_MAX = 200, TEXT_MAX = 2048, BODY_MAX = 16 * 1024, LINE_MAX = 4096, FAIL_MAX = 10;
 const ASK_MS = 5000;
-const LANGS = ['en', 'fr', 'nl', 'de', 'es', 'it', 'pt', 'ru', 'zh-CN', 'ko'];   // RideTube's languages (the app's catalogs)
+const LANGS = ['en', 'fr', 'nl', 'de', 'es', 'it', 'pt', 'ru', 'zh-CN', 'ko'];   // MyTube's languages (the app's catalogs)
 // the hosts a pasted link may name, and the paths that carry a video id
 const HOSTS = ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be', 'www.youtube-nocookie.com', 'youtube-nocookie.com'];
 const ID_PATHS = ['shorts', 'live', 'embed', 'v'];
 
 function defaults(o) {
     return {
-        remoteSock: '/run/jap-ridetube-d/remote.sock',
+        remoteSock: '/run/driveview-d/remote.sock',
         remotePort: 8471,                 // (the Store's phone page has 8470)
         remoteIface: 'wlan_bridge',       // the car's own hotspot
         remoteMs: 60 * 60000,             // off by itself this long after it was turned on or last used
@@ -323,7 +323,7 @@ Remote.prototype.onLine = function (r, c, line) {
     }
 };
 Remote.prototype.act = function (r, reply, ev) {
-    if (!this.h.hasApp()) return reply({ error: 'RideTube is not open on the car' });
+    if (!this.h.hasApp()) return reply({ error: 'MyTube is not open on the car' });
     const now = Date.now();
     if (now - r.acted < this.o.remoteActMs) return reply({ error: 'Too fast: wait a moment' });   // each search costs a fetch
     r.acted = now;
@@ -546,7 +546,7 @@ function serve() {
             if (!cfg) {
                 cfg = m;
                 tokenHash = hash(cfg.token);
-                let html = '<!doctype html><title>RideTube</title><p>The page is missing.', strings = null;
+                let html = '<!doctype html><title>MyTube</title><p>The page is missing.', strings = null;
                 try { html = fs.readFileSync(cfg.page, 'utf8'); } catch (e) { say('page: ' + e.message); }
                 try { strings = JSON.parse(fs.readFileSync(cfg.strings, 'utf8')); } catch (e) { say('strings: ' + e.message); }
                 const built = buildPage(html, strings, cfg.lang);

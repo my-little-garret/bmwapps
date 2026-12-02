@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "components": [
+    {
+      "id": "driveview",
+      "kind": "app",
+      "path": "apps/driveview",
+      "mguHmi": ["ID7"],
+      "uninstallable": true,
+      "requires": {
+        "driveview-d": "0.1.0",
+        "mgu-render": "0.6.11",
+        "mgu-inputgate": "1.0.0"
+      },
+      "texts": {
+        "ko": {
+          "title": "마이튜브",
+          "description": "BMW iDrive 7에서 유튜브를 탐색하고 재생하는 한국어 영상 앱입니다."
+        }
+      },
+      "build": {
+        "python": "kit/tools/build.py",
+        "args": ["{id}"],
+        "sdk": "oap-sdk",
+        "output": "dist/{id}@{version}.tgz",
+        "shared": ["kit/runtime", "kit/platform", "kit/localization", "kit/LICENSE", "kit/tools/localize.py", "kit/tools/locale-revisions.json", "kit/tools/make_icon.js", "kit/tools/pack_data.py", "kit/tools/oapgen", "LICENSE", "THIRD_PARTY_LICENSES"]
+      }
+    },
+    {
+      "id": "driveview-d",
+      "kind": "tool",
+      "path": "native/driveview-d",
+      "texts": {
+        "ko": {
+          "title": "마이튜브 재생 서비스",
+          "description": "마이튜브에서 영상과 소리를 준비하고 차량 미디어 플레이어에 연결합니다."
+        }
+      }
+    }
+  ]
+}

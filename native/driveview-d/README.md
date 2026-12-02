@@ -1,6 +1,6 @@
-# jap-ridetube-d
+# driveview-d
 
-The car-side daemon of RideTube (`ytd.js`, Node 8, root, `jap-ridetube-d.service`), packaged as an
+The car-side daemon of DriveView (`ytd.js`, Node 8, root, `driveview-d.service`), packaged as an
 mgu-deploy tool with the video decoder `ytdec` (built in `../ytdec`). yt-dlp, search and thumbnails all
 run on the car. A video played is deleted once it stops; a download (since 0.5.0, below) stays until removed and plays
 with no network.
@@ -20,10 +20,10 @@ with no network.
   `buildProxy` (`someip: in use <service> <id> <version> <instance>=<id>`, plus `lacks ...` for a member `ytd.js`
   uses that is not there: a src-gen file is used unchecked). With a built-in description and
   no answer, the log, the health check's `audio` row and the play error say `This car's software (<os-release
-  VERSION>) does not offer the audio connection RideTube uses`, logged again only when the reason changes.
-- video: `ytdec --dir cache/<id> --rect WxH [--fill] --log /var/opt/jap-ridetube-d/log/ytdec.log`, which
-  writes `/dev/shm/mgu-video-ridetube` for mgu-render; paced by `clock <elapsed_ms> <mono_ms>` lines.
-- media: `/var/opt/jap-ridetube-d/cache/<id>/` {meta.json, thumb.rgba, audio.m4a, index.bin, video.h264, and
+  VERSION>) does not offer the audio connection DriveView uses`, logged again only when the reason changes.
+- video: `ytdec --dir cache/<id> --rect WxH [--fill] --log /var/opt/driveview-d/log/ytdec.log`, which
+  writes `/dev/shm/mgu-video-driveview` for mgu-render; paced by `clock <elapsed_ms> <mono_ms>` lines.
+- media: `/var/opt/driveview-d/cache/<id>/` {meta.json, thumb.rgba, audio.m4a, index.bin, video.h264, and
   `audio.head.m4a` while the rest of the audio downloads}, written on the car by the fetcher (below).
 
 ## Architecture
@@ -32,7 +32,7 @@ Every internet request runs as the daemon's fetch uid (below, "Internet: the fet
 
 - `ytfetch.py` in mgu-python (`/var/opt/mgu-python/current/bin/python3 -I`), with yt-dlp from
   `ytdlp.pyz` on its `sys.path`, fetches the playing video straight into its cache dir
-  (`cache/<id>/`); yt-dlp's own cache is `/var/opt/jap-ridetube-d/cache/ytdlp`.
+  (`cache/<id>/`); yt-dlp's own cache is `/var/opt/driveview-d/cache/ytdlp`.
 - Playable gate: a play starts once enough of the files is on disk to play, not when the download
   ends; until then the state is `preparing` and `pct` is the download progress towards playable.
 - Audio (0.2.1): `playFile` needs a complete file, so the fetcher downloads the audio format yt-dlp picked
@@ -46,7 +46,7 @@ Every internet request runs as the daemon's fetch uid (below, "Internet: the fet
   (`©ART`) and the video's `mqdefault.jpg` thumbnail (`covr`), fetched alongside the audio (playback never
   waits for it; the head has it if it came in time, `audio.m4a` waits up to 5 s). No picture: no cover, no failure.
   Newer firmware's MediaPlayer reports what it read (`currentItemMetadata`, read-only: it has no setter): the daemon
-  logs text values by their length only, so no title reaches a log report: `player metadata: TITLE(42 chars) ARTIST(12 chars) COVER_FILE(30 chars)` (`journalctl -u jap-ridetube-d | grep "player metadata"`).
+  logs text values by their length only, so no title reaches a log report: `player metadata: TITLE(42 chars) ARTIST(12 chars) COVER_FILE(30 chars)` (`journalctl -u driveview-d | grep "player metadata"`).
 - Head -> full: on `audio_ready` the daemon calls `playFile(audio.m4a)` on the live connection, then
   `setTime` at the clock (extrapolated from the last tick: ytdec keeps running) and deletes the head; the
   player's times and states between the two are ignored, and its times below the target for 3 s after.
@@ -71,7 +71,7 @@ Only a window of the playing video is kept, mostly in RAM, not the whole video o
 about 1.1 GB an hour of 720p before). By [@7amoody1985](https://github.com/7amoody1985)
 ([#14](https://github.com/JustAnotherPU/ridetube/issues/14), [#20](https://github.com/JustAnotherPU/ridetube/pull/20)).
 
-- Where: the unit mounts a tmpfs capped at 256 MB at `/run/jap-ridetube-media` (`ExecStartPre`; unmounted at stop, kept
+- Where: the unit mounts a tmpfs capped at 256 MB at `/run/driveview-media` (`ExecStartPre`; unmounted at stop, kept
   when busy). ytd.js uses it only when that folder is itself a tmpfs mount point (never a folder on `/run` or `/dev/shm`,
   which have no such cap). The audio, `meta.json` and `stream-info.json` stay in the cache folder on flash, as before:
   the car's player needs the whole audio file anyway. Only `video.h264` and `index.bin` go to `<ram>/<id>`, or, when the
@@ -147,20 +147,20 @@ that folder); the setting off, or no update, `ytdlp.pyz` as before. The update o
 as root, and `check.sh` still checks the shipped `ytdlp.pyz`. The `ytdlp` command (cap `ytdlp`, `{auto}`) sets it, and the
 `ytdlp` event (`{auto, version, bundled, checking}`) answers it and follows each look. To go back by hand (root):
 
-    rm -rf /var/opt/jap-ridetube-d/cache/ytdlp/pyz
+    rm -rf /var/opt/driveview-d/cache/ytdlp/pyz
 
 ## Self-check on the car (root)
 
-    /var/opt/mgu-python/current/bin/python3 -I /var/opt/jap-ridetube-d/current/ytfetch.py check --cache-dir /var/opt/jap-ridetube-d/cache/ytdlp
-    U=$(sed 's/.*"fetch":\([0-9]*\).*/\1/' /var/opt/jap-ridetube-d/state/uids.json); /var/opt/mgu-python/current/bin/python3 -I -c "import os,sys;u=int(sys.argv[1]);os.setgroups([]);os.setgid(u);os.setuid(u);os.execv('/var/opt/jap-node22/current/bin/node',['node','/var/opt/jap-ridetube-d/current/thumb.js','dQw4w9WgXcQ'])" $U | wc -c    # 230400
-    sh /var/opt/jap-ridetube-d/current/check.sh    # offline; exit 0
+    /var/opt/mgu-python/current/bin/python3 -I /var/opt/driveview-d/current/ytfetch.py check --cache-dir /var/opt/driveview-d/cache/ytdlp
+    U=$(sed 's/.*"fetch":\([0-9]*\).*/\1/' /var/opt/driveview-d/state/uids.json); /var/opt/mgu-python/current/bin/python3 -I -c "import os,sys;u=int(sys.argv[1]);os.setgroups([]);os.setgid(u);os.setuid(u);os.execv('/var/opt/jap-node22/current/bin/node',['node','/var/opt/driveview-d/current/thumb.js','dQw4w9WgXcQ'])" $U | wc -c    # 230400
+    sh /var/opt/driveview-d/current/check.sh    # offline; exit 0
 
 The first two need the internet, which the uplink gives the fetch uid, never root: `ytfetch.py check`
 drops to that uid itself (from `state/uids.json`); `thumb.js` does not, so the second line runs it
 as that uid. `check.sh` is the install `check`: yt-dlp (and `yt_dlp_ejs`) import from
 `ytdlp.pyz` in mgu-python, and node22 loads the JPEG decoder and `thumb.js`.
 
-## Control socket `/run/jap-ridetube-d/ctl.sock` (`<app uid>:root` 0600, below "Security notes"), JSON lines
+## Control socket `/run/driveview-d/ctl.sock` (`<app uid>:root` 0600, below "Security notes"), JSON lines
 
 The audio head is internal: `time.total` is the video's length, not the head's.
 
@@ -294,7 +294,7 @@ Feeds: `POST /youtubei/v1/browse` as `TVHTML5`, `FEwhat_to_watch` (home), `FEsub
 channels or playlists), at most 100.
 Playlists: the TV Playlists page `FEplaylist_aggregation`, its playlist tiles (when it refuses: the Save to playlist list,
 `playlist/get_add_to_playlist`, without counts or pictures); a playlist: `VL` + its id, as Watch later.
-The account (tokens and the scraped secret) is `/var/opt/jap-ridetube-d/state/account.json`, 0600 in the
+The account (tokens and the scraped secret) is `/var/opt/driveview-d/state/account.json`, 0600 in the
 0700 state dir, written atomically; nothing secret goes on the socket or into the log (and a log report is
 redacted again before it leaves, below). `sign_out` wins
 over work in flight: a refresh, device-code request or poll started before it saves, shows and
@@ -325,19 +325,19 @@ The uid is picked as mgu-updater's `js/uids.js` picks its own, at start and on f
   the error `no internet uid on the car (see the log)`.
 
 It is written to `state/internet-uids` (component.json `"internet": true, "uids":
-"state/internet-uids"`: the deploy tool copies it into `/var/opt/mgu-uplink/uids.d/jap-ridetube-d`) and,
+"state/internet-uids"`: the deploy tool copies it into `/var/opt/mgu-uplink/uids.d/driveview-d`) and,
 while the uplink is installed, straight into that drop-in (the uplink rescans every 5 s). The unit
 starts node with `--max-http-header-size=65536`: the TV page's headers pass 8 kB.
 
 ### Through the MGU Store's proxy
 
-Where YouTube is blocked or slow on the car's network, RideTube goes out through the proxy set in the MGU Store
+Where YouTube is blocked or slow on the car's network, DriveView goes out through the proxy set in the MGU Store
 (Settings → **Proxy**, or its phone page): `http://host:port` (HTTP `CONNECT`) or `socks5://host:port`, with
-`user:password@` when it wants one. RideTube has only an on/off switch ("Use the MGU Store's proxy": until the user flips it,
+`user:password@` when it wants one. DriveView has only an on/off switch ("Use the MGU Store's proxy": until the user flips it,
 it shows on when the Store has a proxy and off when not; off goes direct and leaves the Store's own proxy alone; a flip, like a Store change, applies to the next request), never an address of its own. The Store keeps it in
 `/var/opt/mgu-updater/updater.local.conf` (`proxy = ...`, 0600 root), and the daemon reads that line again at each
 fetch-uid spawn, so a change applies to the next request (the warm `serve` spare is dropped). `proxy.js` parses it
-with the Store's own rules (`tunnel.js` in mgu-updater), so a setting the Store takes is one RideTube takes.
+with the Store's own rules (`tunnel.js` in mgu-updater), so a setting the Store takes is one DriveView takes.
 
 - Every request goes through it: sign-in, feeds, search, SponsorBlock and log reports (`ytRequest`), thumbnails
   (`thumb.js`), and in `ytfetch.py` yt-dlp (its `proxy`, `socks5h://` so the proxy looks names up), the audio and
@@ -354,13 +354,15 @@ with the Store's own rules (`tunnel.js` in mgu-updater), so a setting the Store 
   rows say `the Store's proxy`.
 - Read from `/var/opt/mgu-updater/updater.local.conf` only, where the Store's Settings and phone page write it.
   shortcut: a `proxy` put by hand in the Store's version-folder `updater.conf`, or a local conf moved with
-  `local_conf` / `MGU_UPDATER_CONF`, is not seen (RideTube goes direct); read those too if anyone sets it there.
+  `local_conf` / `MGU_UPDATER_CONF`, is not seen (DriveView goes direct); read those too if anyone sets it there.
 - `mgu-uplink` lets the fetch uid out over IPv4 on the uplink interface: a proxy on the car's own network (a
   router, a computer running Clash) or on the internet works; an IPv6-only proxy does not.
 - The tunnels come from istt1899's fork (github.com/istt1899/ridetube, `proxy.js`), the parser from the MGU Store.
   Tests: `node test/test_proxy.js`, `python3.12 -I test/test_proxy.py` (fake CONNECT and SOCKS5 proxies here).
 
 ## Log reports (`send_logs`)
+
+MyTube has no default relay. The reporting controls only appear when the service advertises the `logs` capability.
 
 The user taps "Send logs to the developer" in the app (its menu, or the playback error screen) and confirms; the
 daemon then posts one report and the app shows the code the relay answers. Nothing is sent otherwise.
@@ -430,12 +432,12 @@ daemon then posts one report and the app shows the code the relay answers. Nothi
 - The daemon runs as root: it talks SOME/IP to BMW's MediaPlayer. Every internet request runs as the fetch uid
   instead (above).
 - ytdec also runs as root (accepted risk, not verified otherwise on the car). It opens the GPU's render node
-  `/dev/dri/renderD128` for the Intel Media SDK and writes the frames to `/dev/shm/mgu-video-ridetube` for
+  `/dev/dri/renderD128` for the Intel Media SDK and writes the frames to `/dev/shm/mgu-video-driveview` for
   mgu-render, and running it under another uid was not tested on a head unit. It reads only the video folder
   the daemon names (`--dir`) and takes commands only from the daemon's pipe. It opens no socket and fetches
   nothing.
-- `/run/jap-ridetube-d/ctl.sock` belongs to RideTube's app alone: the daemon reads the app's uid (`userId`) from
-  MainApp's registry (`/var/opt/public/oap/oap_12201/data/apps/jap_ridetube.json`) and makes the socket
+- `/run/driveview-d/ctl.sock` belongs to DriveView's app alone: the daemon reads the app's uid (`userId`) from
+  MainApp's registry (`/var/opt/public/oap/oap_12201/data/apps/driveview.json`) and makes the socket
   `<uid>:root` 0600, checked again every 5 s (a reinstall can change the uid). The uid must be an integer, inside
   MainApp's app uid ranges when those can be read, and never the fetch uid. The last good uid is kept in `state/app-uid.json`: if the
   registry later cannot be read, the socket stays locked to that uid, across restarts too. If the entry is gone from
@@ -456,9 +458,9 @@ daemon then posts one report and the app shows the code the relay answers. Nothi
   - a retried play extracts again without `--info`, so root never unlinks anything in `ytdlp/info/`.
 - `cache/` itself must be a real folder owned by root: the daemon refuses to start otherwise (systemd then retries
   every 3 s), and puts it back to 0711 (logged) if it was group or other writable. To recover from a refusal, remove
-  the folder as root (`rm -rf /var/opt/jap-ridetube-d/cache`) and restart the service; it only holds cached videos and
+  the folder as root (`rm -rf /var/opt/driveview-d/cache`) and restart the service; it only holds cached videos and
   saved positions.
-- The cache (`/var/opt/jap-ridetube-d/cache`) is 0711: the fetch uid reaches its own folders, and nobody else can
+- The cache (`/var/opt/driveview-d/cache`) is 0711: the fetch uid reaches its own folders, and nobody else can
   list what was watched. Each video's folder is 0711: BMW's media engine (its own uid) opens the audio in it by
   name, and nobody can list it. The thumbnail folder is 0700 and `positions.json` (where each video was left, the
   watch history) 0600. The account tokens live in `state/` (0700).
@@ -469,14 +471,14 @@ A passenger's phone on the car's own Wi-Fi hotspot opens a page the car serves a
 search; nothing is hosted outside the car. The design follows the MGU Store's phone page (mgu-updater `js/web.js`).
 `remote.js` has the protocol details in its header. The page and every word it shows (the server's errors too) are in
 the app's language: the app sends its language (its Language setting; Auto: the car's) with `on`, root keeps it only
-if it is one of RideTube's nine, and the server puts that language's words (`remote-strings.json`, English keys) in a
+if it is one of DriveView's nine, and the server puts that language's words (`remote-strings.json`, English keys) in a
 JSON block of the page that its script reads. The trust boundaries:
 
 - **The hotspot to the HTTP server.** The server is a child (`node remote.js serve`) under its own **web uid**
   (`state/uids.json` `web`, picked from 60000 down, never the fetch uid nor an app's, never written for the uplink: it
   has no internet), no supplementary groups, `env {}`, cwd `/`. It listens on 127.0.0.1 and on `wlan_bridge`'s IPv4
   address only, port 8471, only while the remote is on. The unit's firewall gets one rule (`nft insert rule ip filter
-  input iifname "wlan_bridge" tcp dport 8471 accept comment "jap-ridetube-d-remote"`) only while the child holds the
+  input iifname "wlan_bridge" tcp dport 8471 accept comment "driveview-d-remote"`) only while the child holds the
   port on the hotspot address; tagged rules are removed at off, at start and at exit (a failed removal, nft busy or
   timed out, is tried again every 5 s), and the rule is put back every 30 s if a ruleset load dropped it.
 - **The phone to the API.** `GET /` is a static page (no external assets, CSP with its script's hash, no-store, no
@@ -484,7 +486,7 @@ JSON block of the page that its script reads. The trust boundaries:
   QR code's URL fragment (never sent in a request line, never logged), compared in constant time (sha256 of both). The
   right token always passes; an address with 10 wrong tokens gets 429 for wrong or missing ones until the remote is off. Bodies: JSON only, 16 KiB at most; the text 2 KiB,
   a search 200 characters; a link must be a YouTube video link (parsed to its id), any other link is refused.
-- **The web uid to root.** The child reaches the daemon only through `/run/jap-ridetube-d/remote.sock` (made 0600
+- **The web uid to root.** The child reaches the daemon only through `/run/driveview-d/remote.sock` (made 0600
   under umask, then `<web uid>:root`), separate from `ctl.sock` and handled by its own three-command allowlist:
   `search`, `play`, `status`. Root checks the id (`ID_RE`) and the query again; nothing else (auth, sign_out, feed,
   positions, send_logs, stop...) is answered. `status` gives the state, id, title and times only. A phone action less
@@ -503,7 +505,7 @@ JSON block of the page that its script reads. The trust boundaries:
     python3.12 -I test/test_proxy.py     # the same in ytfetch.py: every connection through it, no local name lookup
     python3 -I test/test_stream.py       # WP8: window, retries, sidx and Cues, a demux from a fragment, punching, the RAM/flash/whole plan
     python3 -I test/live_stream.py $PWD/ytfetch.py $PWD/build/ytdlp.pyz   # WP8, online: streamed and restreamed == a whole fetch
-    MGU_STORE=... ./build.sh [path/to/ytdec]   # → dist/jap-ridetube-d@<version>.tgz (default ../ytdec/build/target/ytdec)
+    MGU_STORE=... ./build.sh [path/to/ytdec]   # → dist/driveview-d@<version>.tgz (default ../ytdec/build/target/ytdec)
 
 `build.sh`: checks ytdec is an x86-64 ELF, runs `tools/build_pyz.sh` (→ `build/ytdlp.pyz`),
 `tools/vendor_jpeg.sh` when `vendor/jpeg-js/` is missing, the three tests, copies ytdec into `build/`,

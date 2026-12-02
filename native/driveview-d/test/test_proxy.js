@@ -242,7 +242,7 @@ test('the app\'s switch: off goes direct while the Store keeps its proxy, kept a
     assert.deepStrictEqual(a.o.out.pop(), { ev: 'proxy', mode: 'off', store: true }, 'the Store still has its proxy: told, for the switch');
     assert.deepStrictEqual(a.proxyEnv(), {}, 'off: direct');
     assert.strictEqual(a.o.dropped, 1, 'the spare made through the proxy goes');
-    assert.ok(/network: direct \(the Store's proxy is off in RideTube\)/.test(a.o.logs.pop()));
+    assert.ok(/network: direct \(the Store's proxy is off in MyTube\)/.test(a.o.logs.pop()));
     assert.strictEqual(a.proxySetting(), null, 'health sees direct');
     const b = mk();
     assert.deepStrictEqual(b.proxyEnv(), {}, 'off kept in state/proxy.json');

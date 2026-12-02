@@ -1,12 +1,12 @@
 'use strict';
 // The proxy the MGU Store's updater downloads through (its `proxy` line in updater.local.conf, set in the Store's
-// Settings or on its phone page) carries RideTube's traffic too. Node 8 (the daemon, its --fetch child) and Node 22
+// Settings or on its phone page) carries MyTube's traffic too. Node 8 (the daemon, its --fetch child) and Node 22
 // (thumb.js).
 // - readSetting: the root daemon reads the line; absent or empty = direct, anything wrong = an error, never direct.
 // - parse: the Store's own rules (mgu-store native/mgu-updater/js/tunnel.js, Robert Nisipeanu, GPL-3.0), so a setting
-//   the Store takes is one RideTube takes, with the same defaults.
+//   the Store takes is one MyTube takes, with the same defaults.
 // - connect: an HTTP CONNECT or SOCKS5 tunnel to host:port, the name looked up by the proxy. From istt1899's
-//   RideTube fork (github.com/istt1899/ridetube, proxy.js, GPL-3.0), IPv6 literals fixed.
+//   MyTube fork (github.com/istt1899/ridetube, proxy.js, GPL-3.0), IPv6 literals fixed.
 // - toEnv / fromEnv: the parsed setting to the fetch-uid children as RT_PROXY (or RT_PROXY_ERROR). A process's
 //   environment is readable by its own uid and root only (/proc/<pid>/environ is 0400), the uid that already gets
 //   the account's token on stdin.

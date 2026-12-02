@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>RideTube remote</title>
+<title>MyTube remote</title>
 <!--words-->
 <style>
 :root{color-scheme:light dark;--bg:#fff;--fg:#151515;--mut:#666;--line:#d9d9de;--card:#f4f4f5;--acc:#cc0000;--bad:#b3261e}
@@ -28,7 +28,7 @@ button:disabled{opacity:.5}
 </head>
 <body>
 <main>
-<h1 data-t="RideTube remote">RideTube remote</h1>
+<h1 data-t="MyTube remote">MyTube remote</h1>
 <div id="app">
   <div class="card" aria-live="polite">
     <p class="lbl" id="state" data-t="Connecting to the car...">Connecting to the car...</p>
@@ -44,19 +44,19 @@ button:disabled{opacity:.5}
   <p class="hint" data-t="A link plays on the car. Words search on the car. The car decides what it can show while driving.">A link plays on the car. Words search on the car. The car decides what it can show while driving.</p>
   <p class="hint" data-t="Video summaries come with the YouTube account. Without one, a Gemini API key pasted here turns them on (free at aistudio.google.com/apikey).">Video summaries come with the YouTube account. Without one, a Gemini API key pasted here turns them on (free at aistudio.google.com/apikey).</p>
 </div>
-<p id="locked" hidden data-t="Scan the code on the car's screen again (RideTube, Phone remote). The phone must be on the car's Wi-Fi hotspot.">Scan the code on the car's screen again (RideTube, Phone remote). The phone must be on the car's Wi-Fi hotspot.</p>
+<p id="locked" hidden data-t="Scan the code on the car's screen again (MyTube, Phone remote). The phone must be on the car's Wi-Fi hotspot.">Scan the code on the car's screen again (MyTube, Phone remote). The phone must be on the car's Wi-Fi hotspot.</p>
 </main>
 <script>
 (function () {
 'use strict';
-var KEY = 'ridetube-remote';
+var KEY = 'driveview-remote';
 var $ = function (id) { return document.getElementById(id); };
 // the words in the page's language (the car puts them in #words); a key without one stays English
 var W = {};
 try { W = JSON.parse($('words').textContent) || {}; } catch (e) { W = {}; }
 var T = function (k) { return Object.prototype.hasOwnProperty.call(W, k) && typeof W[k] === 'string' ? W[k] : k; };
 Array.prototype.forEach.call(document.querySelectorAll('[data-t]'), function (el) { el.textContent = T(el.getAttribute('data-t')); });
-document.title = T('RideTube remote');
+document.title = T('MyTube remote');
 var m = /^#([0-9a-f]{32})$/.exec(location.hash);
 var token = m ? m[1] : null;
 try { if (m) { sessionStorage.setItem(KEY, token); } else { token = sessionStorage.getItem(KEY); } } catch (e) { /* private mode: this page only */ }

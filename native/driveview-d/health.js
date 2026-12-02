@@ -1,6 +1,6 @@
 'use strict';
 // SPDX-License-Identifier: GPL-3.0-or-later
-// jap-ridetube-d health (WP4): what the service, the car and the network look like, one line per key, for the app's
+// driveview-d health (WP4): what the service, the car and the network look like, one line per key, for the app's
 // health page ({"cmd":"health"}) and for a log report (send_logs). Every probe runs at once under its own timeout: one
 // that fails or hangs never holds the others, and the whole run ends within the budget. run() never rejects: ytd.js's
 // guard() would take a rejection for a fault and stop playback. Loaded by ytd.js, so Node 8: no ?. / ?? / catch {}.
@@ -54,7 +54,7 @@ function readLease(f) {
 function fetcherCheck(d, ms, put) {
     return new Promise(function (resolve, reject) {
         const clk = d.certTime();
-        const px = !!d.proxySetting();   // set (or wrong) in the Store, and on in RideTube: the rows say so
+        const px = !!d.proxySetting();   // set (or wrong) in the Store, and on in MyTube: the rows say so
         const pyz = d.pyzArgs();   // the yt-dlp the fetches load (an update), not always the service's own
         const child = d.spawnFetchUid(d.opts.fetcher, ['check', '--json', '--cache-dir', d.opts.cacheDir, '--lease', d.opts.leaseFile].concat(clk ? ['--no-cert-time'] : [], pyz));
         let size = 0, lastErr = '', done = false;
@@ -94,7 +94,7 @@ function probes(d, version, ms, budget) {
     const o = d.opts;
     return [
         [['service', 'node'], function (put) {
-            put('service', true, 'jap-ridetube-d ' + version);
+            put('service', true, 'driveview-d ' + version);
             put('node', Number(process.versions.node.split('.')[0]) >= 8, 'Node ' + process.version + ' runs the service');
         }],
         [['node22'], function (put) {
@@ -137,7 +137,7 @@ function probes(d, version, ms, budget) {
             try { mode = ' (' + (fs.statSync(o.sock).mode & 0o777).toString(8) + ')'; } catch (e) { /* not listening */ }
             // sockUid: the app's uid when locked, 0 root only, null shared with every app, undefined before listen
             const u = d.sockUid;
-            put('socket', typeof u === 'number', u > 0 ? 'control socket: the RideTube app only' + mode
+            put('socket', typeof u === 'number', u > 0 ? 'control socket: the MyTube app only' + mode
                 : u === 0 ? 'control socket: root only' + mode : u === null ? 'control socket: shared with other apps' + mode
                 : 'control socket: lock state unknown' + mode);
         }]

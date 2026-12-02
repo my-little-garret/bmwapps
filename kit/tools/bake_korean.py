@@ -42,7 +42,7 @@ def main():
     baker.load = lambda _name, _var, size: ImageFont.truetype(str(font), size, index=args.index)
     words = json.loads((ROOT / 'kit/runtime/locales/ko.json').read_text(encoding='utf-8'))
     # the phone remote page's Korean words too, and the Language setting's own name
-    remote = json.loads((ROOT / 'native/jap-ridetube-d/remote-strings.json').read_text(encoding='utf-8')).get('ko', {})
+    remote = json.loads((ROOT / 'native/driveview-d/remote-strings.json').read_text(encoding='utf-8')).get('ko', {})
     words = dict(words, **{'remote ' + k: v for k, v in remote.items()}, language='한국어')
     chars = charset(words).replace('✕', '')
     for size in (36, 34, 32, 30, 28):

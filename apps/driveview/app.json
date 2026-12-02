@@ -1,12 +1,12 @@
 {
-  "id": "jap_ridetube",
-  "title": "RideTube",
-  "description": "Video in the car: an unofficial client for YouTube. Your Home, Subscriptions, Watch later, History and playlists (signed in on the car), search, channels and chapters; the sound through the car's media player, the picture only while parked (a podcast view while driving). Needs the jap-ridetube-d tool.",
-  "version": "0.7.0",
+  "id": "driveview",
+  "title": "MyTube",
+  "description": "Video in the car: an unofficial client for YouTube. Your Home, Subscriptions, Watch later, History and playlists (signed in on the car), search, channels and chapters; the sound through the car's media player, the picture only while parked (a podcast view while driving). Needs the driveview-d tool.",
+  "version": "0.1.0",
   "license": "GPL-3.0-or-later",
   "vendor": "custom",
-  "loggingId": "OAA6",
-  "iconGlyph": "RT",
+  "loggingId": "OADV",
+  "iconGlyph": "DV",
   "signals": {
     "de.bmw.infotainment.vehicle.Vehicle2": {
       "statusCarSpeed2": "rs"
@@ -20,25 +20,33 @@
     },
     "de.bmw.infotainment.controlelements.FrontCCU": {
       "ccsControlTouchCCU": "w",
-      "_optional": "touch mode on the controller's touchpad while RideTube shows (two fingers scroll)"
+      "_optional": "touch mode on the controller's touchpad while MyTube shows (two fingers scroll)"
     },
     "de.bmw.infotainment.ControllerElements": {
       "ZBETouchFrontSide": "rs"
     },
     "org.genivi.am.commandinterface.CommandControl": {
       "_instances": "1",
-      "_methods": ["getListMainSinks", "getListMainSinkSoundProperties"],
-      "_broadcasts": ["volumeChanged", "sinkMuteStateChanged", "mainSinkSoundPropertyChanged", "sinkNotification"]
+      "_methods": [
+        "getListMainSinks",
+        "getListMainSinkSoundProperties"
+      ],
+      "_broadcasts": [
+        "volumeChanged",
+        "sinkMuteStateChanged",
+        "mainSinkSoundPropertyChanged",
+        "sinkNotification"
+      ]
     }
   },
   "screens": [
     {
       "name": "VIEW",
       "kind": "canvas",
-      "title": "RideTube",
+      "title": "MyTube",
       "hmi": false,
       "fill": true,
-      "bg": "#0f0f0f",
+      "bg": "#0d1118",
       "buttons": [
         [
           "BTN_PLAY",
@@ -65,7 +73,7 @@
     {
       "name": "MAIN",
       "kind": "menu",
-      "title": "RideTube search",
+      "title": "MyTube search",
       "settings": true,
       "items": [
         [
@@ -191,7 +199,7 @@
       "key": "language",
       "label": "Language",
       "type": "choice",
-      "default": "auto",
+      "default": "ko",
       "options": [
         [
           "auto",
@@ -250,7 +258,7 @@
       "key": "quality",
       "label": "Video quality",
       "type": "choice",
-      "default": "auto",
+      "default": "480",
       "options": [
         [
           "auto",
@@ -440,7 +448,7 @@
     },
     {
       "key": "ytdlp_auto",
-      "label": "Update yt-dlp by itself: the newest release, looked for daily (off: the one in this RideTube service)",
+      "label": "Update yt-dlp by itself: the newest release, looked for daily (off: the one in this MyTube service)",
       "type": "bool",
       "default": true
     },

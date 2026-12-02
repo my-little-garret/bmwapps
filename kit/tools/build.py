@@ -390,7 +390,9 @@ def build_start_widget(spec, app_id, icon_src, out):
     return {'component': comp, 'layout': ui['containers']['500']['components'][str(WIDGET_COMPONENT_ID)]['cells']['Widget']['value']}
 
 
-def build(app_id, language='en'):
+def build(app_id, language='en', preview_only=False):
+    if not preview_only and not all(os.path.isfile(os.path.join(SDK, f)) for f in ('index.js', 'package.json')):
+        raise SystemExit('BMW oap-sdk required. MGU Store supplies it during a branch install. Use --preview-only for an offline preview.')
     spec = json.load(open(os.path.join(APPS, app_id, 'app.json'), encoding='utf-8'))
     spec = localize_spec(spec, language)
     spec.setdefault('id', app_id)
@@ -400,7 +402,6 @@ def build(app_id, language='en'):
     src = os.path.join(stage, 'source')
     os.makedirs(os.path.join(src, 'javascript', 'kit'))
     os.makedirs(os.path.join(src, 'config'))
-    os.makedirs(os.path.join(src, 'node_modules', 'oap-sdk'))
     # the licences travel with the package: the repo's own, the kit's (MIT), the third-party ones (fonts too)
     for name, out in (('LICENSE', 'LICENSE'), ('THIRD_PARTY_LICENSES', 'THIRD_PARTY_LICENSES'), ('kit/LICENSE', 'LICENSE.kit')):
         if os.path.exists(os.path.join(ROOT, name)):
@@ -479,7 +480,7 @@ def build(app_id, language='en'):
         if app_id == 'dtc_scanner':
             shutil.copy(os.path.join(KIT, 'localization', 'fonts', 'diagnostic-zh-CN.json'),
                         os.path.join(src, 'javascript', 'kit', 'fonts', 'cjk.json'))
-    if app_id == 'jap_ridetube':   # its Language setting offers Chinese and Korean in every build: the UI atlases and the title font
+    if app_id == 'driveview':   # its Language setting offers Chinese and Korean in every build: the UI atlases and the title font
         for source, target in (('ridetube-zh-CN.json', 'cjk.json'), ('cjk-titles.json', 'cjk-titles.json'), ('korean.json', 'korean.json')):
             with open(os.path.join(KIT, 'localization', 'fonts', source), encoding='utf-8') as f:
                 atlas = json.load(f)
@@ -504,8 +505,11 @@ def build(app_id, language='en'):
     # the corner credit of each catalog the package carries, drawn while that language is chosen (credits.js)
     locale['credits'] = {tag: credit(tag)['corner'] for tag in languages() if credit(tag)}
     json.dump(locale, open(os.path.join(src, 'javascript', 'kit', 'locale.json'), 'w', encoding='utf-8', newline='\n'), ensure_ascii=False)
-    shutil.copy(os.path.join(SDK, 'index.js'), os.path.join(src, 'node_modules', 'oap-sdk', 'index.js'))
-    shutil.copy(os.path.join(SDK, 'package.json'), os.path.join(src, 'node_modules', 'oap-sdk', 'package.json'))
+    if not preview_only:
+        sdk_dest = os.path.join(src, 'node_modules', 'oap-sdk')
+        os.makedirs(sdk_dest)
+        for name in ('index.js', 'package.json'):
+            shutil.copy(os.path.join(SDK, name), sdk_dest)
 
     # --- rhmiData: package format (inside source/) and installed format ---
     icon = spec['id'] + '_icon.png'
@@ -569,6 +573,10 @@ def build(app_id, language='en'):
         meta['optional'] = optional
     json.dump(meta, open(os.path.join(stage, 'meta.json'), 'w', encoding='utf-8', newline='\n'), indent=1)
 
+    if preview_only:
+        print(f'{app_id} {ver}: offline preview staged at {os.path.relpath(stage, ROOT)} (no installable archive)')
+        return
+
     # --- archives ---
     os.makedirs(DIST, exist_ok=True)
     bundle = os.path.join(DIST, f'{app_id}@{ver}.mgu')
@@ -594,11 +602,12 @@ def main():
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--language', choices=languages(), default='en')
+    parser.add_argument('--preview-only', action='store_true', help='stage a host preview without BMW SDK or installable archives')
     parser.add_argument('apps', nargs='*')
     args = parser.parse_args()
     ids = args.apps or sorted(d for d in os.listdir(APPS) if os.path.exists(os.path.join(APPS, d, 'app.json')))
     for i in ids:
-        build(i, args.language)
+        build(i, args.language, preview_only=args.preview_only)
 
 
 if __name__ == '__main__':

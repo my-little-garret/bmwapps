@@ -1,5 +1,5 @@
 #!/bin/sh
-# Packs dist/jap-ridetube-d@<version>.tgz: ytdlp.pyz from the pinned yt-dlp release (tools/build_pyz.sh),
+# Packs dist/driveview-d@<version>.tgz: ytdlp.pyz from the pinned yt-dlp release (tools/build_pyz.sh),
 # the jpeg-js decoder (tools/vendor_jpeg.sh, if missing), the tests, ytdec, then the MGU Store's packer.
 # Usage: MGU_STORE=<a clone of the MGU Store> ./build.sh [path/to/ytdec]   (default ../ytdec/build/target/ytdec)
 # Needs curl, openssl, shasum or sha256sum, Node 22+, Python 3.12 (PYTHON=...), ffmpeg for the fetcher tests.
@@ -19,4 +19,8 @@ node "$here/test/test_thumb.js" >/dev/null
 node "$here/test/test_proxy.js" >/dev/null
 "$py" -I "$here/test/test_proxy.py"
 cp "$ytdec" "$here/build/ytdec"
+strip --strip-debug -o "$here/prebuilt/ytdec" "$here/build/ytdec"
+cp "$here/build/ytdlp.pyz" "$here/prebuilt/"
+cp "$here/../../LICENSE" "$here/../../THIRD_PARTY_LICENSES" "$here/"
+cp "$here/../../kit/tools/oapgen/gen.js" "$here/oapgen.js"
 node "$MGU_STORE/deploy/hu" artifact "$here" --out "$here/dist"

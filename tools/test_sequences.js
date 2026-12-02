@@ -14,7 +14,7 @@ const path = require('path');
 const net = require('net');
 const { createHash } = require('crypto');
 process.env.PATH = path.dirname(process.execPath) + path.delimiter + process.env.PATH;
-const { Daemon } = require('../native/jap-ridetube-d/ytd');
+const { Daemon } = require('../native/driveview-d/ytd');
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const videos = ['SEQVIDEO001', 'SEQVIDEO002'];
@@ -43,8 +43,8 @@ fs.mkdirSync(sourceDir);
 for (const file of ['org_genivi_am_commandinterface_CommandControl.json', 'de_bmw_infotainment_entertainment_mediaplayer_MediaPlayer.json']) {
     fs.writeFileSync(path.join(sourceDir, file), JSON.stringify({ name: file }));
 }
-const fakeDecoder = path.join(__dirname, '../native/jap-ridetube-d/test/fake_ytdec.js');
-const fakeFetcher = path.join(__dirname, '../native/jap-ridetube-d/test/fake_ytfetch.js');
+const fakeDecoder = path.join(__dirname, '../native/driveview-d/test/fake_ytdec.js');
+const fakeFetcher = path.join(__dirname, '../native/driveview-d/test/fake_ytfetch.js');
 fs.chmodSync(fakeDecoder, 0o755);
 process.env.FAKE_YTDEC_LOG = path.join(root, 'decoder.log');
 
@@ -285,7 +285,7 @@ async function main() {
         }
     } finally {
         const failed = results.filter((result) => !result.passed);
-        const serviceDir = path.join(__dirname, '../native/jap-ridetube-d');
+        const serviceDir = path.join(__dirname, '../native/driveview-d');
         const report = {
             seed, generatedCases: cases,
             serviceVersion: JSON.parse(fs.readFileSync(path.join(serviceDir, 'component.json'), 'utf8')).version,

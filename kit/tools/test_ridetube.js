@@ -1,7 +1,7 @@
 'use strict';
 
-// RideTube (apps/jap_ridetube): the control-socket client and the playback state against a fake jap-ridetube-d daemon on a
-// temporary Unix socket; then, when dist/jap_ridetube is built, one results and one player frame through the stubbed
+// MyTube (apps/driveview): the control-socket client and the playback state against a fake driveview-d daemon on a
+// temporary Unix socket; then, when dist/driveview is built, one results and one player frame through the stubbed
 // head unit into a renderer stream (pictures as message 10, the video as 13 + op 19), the feed tabs, the sign-in
 // page and signing out; where the kit runs the screen: the rail and the bar, Home's shelves (arrows, the controller
 // bringing any tile into view, thumbs asked for the drawn tiles only, the picture pool). No SDK or car needed:
@@ -12,7 +12,7 @@ const fs = require('fs');
 const net = require('net');
 const os = require('os');
 const path = require('path');
-const { Ctl, Model, clock, followStoreProxy, driveLock } = require('../../apps/jap_ridetube/yt');
+const { Ctl, Model, clock, followStoreProxy, driveLock } = require('../../apps/driveview/yt');
 
 const quiet = { info() {}, warn() {}, error(m, e) { throw e || new Error(m); } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -375,10 +375,10 @@ function scan(s) {
 
 // the app itself, drawn into a renderer stream (preview path of kit/tools/hu-stub.js)
 async function appFrames() {
-    const stage = path.join(__dirname, '..', '..', 'dist', 'jap_ridetube');
-    if (!fs.existsSync(path.join(stage, 'source', 'javascript', 'app.js'))) { console.log('skip app frames (python3 kit/tools/build.py jap_ridetube first)'); return; }
+    const stage = path.join(__dirname, '..', '..', 'dist', 'driveview');
+    if (!fs.existsSync(path.join(stage, 'source', 'javascript', 'app.js'))) { console.log('skip app frames (python3 kit/tools/build.py driveview first)'); return; }
     // What's new (news.js): after an update to a new series, never at a first install, once; every note in every catalog
-    { const news = require('../../apps/jap_ridetube/news');
+    { const news = require('../../apps/driveview/news');
       assert.deepStrictEqual(news.due(undefined, false, '0.5.0'), { show: null, seen: '0.5' }, 'first install: nothing new');
       assert.deepStrictEqual(news.due(undefined, true, '0.5.0'), { show: '0.5', seen: '0.5' }, 'an update from before (saved settings): the notes');
       assert.deepStrictEqual(news.due('0.4', true, '0.5.2'), { show: '0.5', seen: '0.5' }, '0.4 -> 0.5: the notes');
@@ -387,8 +387,8 @@ async function appFrames() {
       assert.deepStrictEqual(news.due(undefined, false, '0.6.0'), { show: null, seen: '0.6' }, 'first install of 0.6: nothing new');
       assert.deepStrictEqual(news.due('0.6', true, '0.6.1'), { show: null, seen: '0.6' }, 'within 0.6: once only');
       assert.deepStrictEqual(news.due('0.7', true, '0.8.0'), { show: null, seen: '0.8' }, 'a series without notes: nothing');
-      const appV = require('../../apps/jap_ridetube/app.json').version;
-      assert.ok(news.NOTES[news.series(appV)], 'this release (' + appV + ') has notes');
+      const appV = require('../../apps/driveview/app.json').version;
+      assert.deepStrictEqual(news.due(undefined, false, appV), { show: null, seen: news.series(appV) }, 'MyTube first install has no update notes');
       const keys = [news.TITLE].concat(...Object.values(news.NOTES));
       fs.readdirSync(path.join(__dirname, '..', 'runtime', 'locales')).forEach((f) => {
         const cat = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'runtime', 'locales', f), 'utf8'));
@@ -401,7 +401,7 @@ async function appFrames() {
     const d = await fakeDaemon(sock);
     process.env.MGU_YT_SOCKET = sock;
     process.env.MGU_RENDERD_FILE = file;
-    const vfile = process.env.MGU_YT_VIDEO = path.join(dir, 'mgu-video-ridetube');
+    const vfile = process.env.MGU_YT_VIDEO = path.join(dir, 'mgu-video-driveview');
     const { headUnit } = require('./hu-stub');
     const hu = headUnit(stage, { dataDir: dir, fresh: true, image: () => Promise.resolve(), log: quiet });
     const disp = hu.display;
@@ -439,7 +439,10 @@ async function appFrames() {
     hu.start();
     await until(() => d.cmds('auth_status').length, 3000, 'app connects and asks for the account');
     await until(() => d.cmds('hello').length, 3000, 'hello on connect');
-    assert.deepStrictEqual(d.cmds('hello')[0], { cmd: 'hello', app: require('../../apps/jap_ridetube/app.json').version, lang: 'en', region: 'GB' }, 'hello: the app version, the car\'s en_GB as YouTube language and country');
+    assert.deepStrictEqual(d.cmds('hello')[0], { cmd: 'hello', app: require('../../apps/driveview/app.json').version, lang: 'ko', region: 'GB' }, 'Korean by default and the car region');
+    assert.strictEqual(hu.settings.get('quality'), '480', 'tethering default');
+    hu.settings.set('language', 'en');
+    hu.settings.set('quality', 'auto');
     // a service that loops (0.5.8): Repeat shows; the app says its setting (off) at once
     d.send({ ev: 'hello', service: '0.5.8', caps: ['loop'] });
     await until(() => d.cmds('loop').length, 2000, 'loop said on hello');
@@ -927,21 +930,22 @@ async function appFrames() {
         assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'hidden.json'), 'utf8')), [], 'shown again');
         disp.onBack(true); await hu.loopFn();
         console.log('ok   Hide this channel (its page), hidden from Subscriptions; members-only videos hidden by default');
-        // the controller resting ~1 s on a known video: its stream lookup asked once; a pass over one: nothing
+        // The controller's brief pass should not look up a stream. A settled focus should.
         const rq = d.cmds('search').slice(-1)[0].q;
         d.send({ ev: 'results', q: rq, items: [{ id: 'ABCDEFGHIJK', title: 'Saved' }, { id: 'ZYXWVUTSRQP', title: 'Other' }] });
-        await sleep(100);
-        disp.onPageFocus('r:0:ZYXWVUTSRQP');
-        await sleep(300);
-        disp.onPageFocus('r:0:ABCDEFGHIJK');
-        await sleep(1300);
-        assert.deepStrictEqual(d.cmds('prefetch'), [{ cmd: 'prefetch', id: 'ABCDEFGHIJK' }], 'only the rested-on one');
-        console.log('ok   prefetch: a video the controller rests on 1 s is looked up ahead');
-        // autoplay: a tile played from a row; when it ends, the next one in that row plays after 5 s
         hu.handlers.BTN_RESULTS();
         let tile = null;
         for (let k = 0; k < 100 && !(tile = at(/^r:\d+:ABCDEFGHIJK$/)); k++) { await sleep(20); await hu.loopFn(); }
         assert.ok(tile, 'the result on its page: ' + disp.pageTargets.map((x) => x.key).slice(0, 10));
+        const other = at(/^r:\d+:ZYXWVUTSRQP$/), prefetchStart = d.cmds('prefetch').length;
+        assert.ok(other, 'the second result can receive focus');
+        disp.onPageFocus(other.key);
+        await sleep(200);
+        disp.onPageFocus(tile.key);
+        await until(() => d.cmds('prefetch').length > prefetchStart, 1800, 'prefetch of the focused tile');
+        assert.deepStrictEqual(d.cmds('prefetch').slice(prefetchStart), [{ cmd: 'prefetch', id: 'ABCDEFGHIJK' }]);
+        console.log('ok   prefetch: only the tile where focus settles is looked up ahead');
+        // When a tile's video ends, the app plays the next one in its row after 5 s.
         tile.run();
         await until(() => (d.cmds('play').slice(-1)[0] || {}).id === 'ABCDEFGHIJK', 2000, 'played');
         d.send({ ev: 'state', state: 'playing', id: 'ABCDEFGHIJK' });
@@ -1334,7 +1338,7 @@ async function appFrames() {
     // OK (or any page) closes it; the menu's info line says it while it lasts; nothing from a service that never says
     {
         const WARN = 'Security warning', tgt = (k) => disp.pageTargets.find((x) => x.key === k);
-        const MSG = 'The head unit\'s clock is wrong (it says 2026-10-13). RideTube is skipping the certificate date check so videos still play. While the clock is wrong, the security of the app and of your car can be compromised. Set the car\'s date and time to fix it.';
+        const MSG = 'The head unit\'s clock is wrong (it says 2026-10-13). MyTube is skipping the certificate date check so videos still play. While the clock is wrong, the security of the app and of your car can be compromised. Set the car\'s date and time to fix it.';
         const infos = [], ut = hu.ui.text;
         hu.ui.text = function (n, t) { if (n === 'MAIN_INFO') infos.push(String(t)); return ut.apply(this, arguments); };
         hu.handlers.BTN_HOME();
@@ -1371,9 +1375,12 @@ async function appFrames() {
     }
     // Send logs to the developer: the menu entry asks first (Send / Cancel), then the code; the error screen's second button
     {
-        const ASK = 'Send RideTube\'s recent logs to the developer?', tgt = (k) => disp.pageTargets.find((x) => x.key === k);
+        const ASK = 'Send MyTube\'s recent logs to the developer?', tgt = (k) => disp.pageTargets.find((x) => x.key === k);
         const sends = () => d.cmds('send_logs').length;
-        const APP = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'apps', 'jap_ridetube', 'app.json'), 'utf8')).version;
+        const APP = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'apps', 'driveview', 'app.json'), 'utf8')).version;
+        // MyTube only presents reporting when the service has a relay explicitly configured.
+        d.send({ ev: 'hello', service: '0.1.0', caps: ['logs', 'hist', 'health', 'related', 'remote', 'download'] });
+        await sleep(50);
         hu.handlers.BTN_LOGS();
         await drawn();
         assert.ok(texts.indexOf(ASK) >= 0 && texts.indexOf('Account details and the videos you watched are removed first.') >= 0, texts.join('|'));
@@ -1409,7 +1416,7 @@ async function appFrames() {
         if (own) { tgt('logs:send').run(); await until(() => sends() === 3, 2000, 'Try again sends again'); } else { hu.handlers.BTN_LOGS(); hu.handlers.BTN_LOGS(); await until(() => sends() === 3, 2000, 'again'); }
         d.send({ ev: 'error', msg: 'unknown cmd send_logs' });
         await sleep(100); await drawn();
-        assert.ok(texts.indexOf('Sending logs needs a newer jap-ridetube-d tool on the car') >= 0, texts.join('|'));
+        assert.ok(texts.indexOf('Sending logs needs a newer driveview-d tool on the car') >= 0, texts.join('|'));
         if (own) {
             // the player's error screen: Send logs beside Try again opens the same page
             d.send({ ev: 'state', state: 'error', id: 'lib1' });
@@ -1909,7 +1916,7 @@ async function wp9Hmi({ d, hu, disp }) {
 async function wp7Frames(x) {
     const { hu, d, disp, drawn, texts, file, hmiLang, speed } = x;
     const tgt = (k) => disp.pageTargets.find((t) => t.key === k);
-    const set = hu.ctx.settings, ver = require('../../apps/jap_ridetube/app.json').version;
+    const set = hu.ctx.settings, ver = require('../../apps/driveview/app.json').version;
     speed(0);
     d.send({ ev: 'state', state: 'idle' });
     d.send({ ev: 'auth', state: 'signed_in' });
@@ -2006,7 +2013,7 @@ async function wp7Frames(x) {
     assert.ok(fs.statSync(file).size > size0, 'frames went on');
     console.log('ok   WP7 Language: Русский redraws every page in Russian, hello ru then the feed again; English again as before; Auto follows the car; the country always from the car');
 }
-// the English words of RideTube's strings (tests/test_runtime.js's list): none may show while Russian is chosen
+// the English words of MyTube's strings (tests/test_runtime.js's list): none may show while Russian is chosen
 function rideTubeWords() {
     const ru = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'runtime', 'locales', 'ru.json'), 'utf8'));
     const keep = /^(ridetube|youtube|jap|ridetube|mgu|store|render|gpu|sponsorblock|sponsor|ajay|app|github|wi|fi|shorts|google|com|device|cc|by|nc|sa|p|s|v|query|name|count|percent|title|seconds|time|date|soc|limit|error|www|https|ok|full|width|touch)$/;   // (full, width, touch: the Store tool Full-width touch, named in English)
@@ -2015,7 +2022,7 @@ function rideTubeWords() {
     return out;
 }
 
-// every character of the Chinese catalog is in RideTube's Chinese atlas (a missing glyph draws as a gap: three strings
+// every character of the Chinese catalog is in MyTube's Chinese atlas (a missing glyph draws as a gap: three strings
 // had gaps until 0.4.6); rebake kit/localization/fonts/ridetube-zh-CN.json after adding Chinese strings
 function zhGlyphs() {
     const words = require('../runtime/locales/zh-CN.json'), atlas = require('../localization/fonts/ridetube-zh-CN.json').sizes[0];
@@ -2025,7 +2032,7 @@ function zhGlyphs() {
 }
 Promise.resolve().then(zhGlyphs).then(clientAndModel).then(helloCaps).then(wp5Model).then(wp10Unit).then(appFrames).then(logsModel).then(channelSearch).then(extrasModel).then(() => process.exit(0), (e) => { console.error('FAIL', e); process.exit(1); });
 
-// ======== WP10 Search page (apps/jap_ridetube/search.js): the rail's Search, Type a search (parked only), the
+// ======== WP10 Search page (apps/driveview/search.js): the rail's Search, Type a search (parked only), the
 // recent searches (10, newest first, in the settings), Clear, Menu, then the results
 function wp10Unit() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yt-search-')), legacy = path.join(dir, 'recent.json');
@@ -2034,7 +2041,7 @@ function wp10Unit() {
     const model = { q: null, searching: false, searchError: null, results: [] };
     let moving = false, typed = 0, ran = [], flashed = [], changed = 0;
     const id = (s) => s, X = () => {};
-    const page = require('../../apps/jap_ridetube/search')({ settings, legacy, model, t: id, whole: id, message: (k, v) => k.replace(/\{(\w+)\}/g, (_, n) => v[n]),
+    const page = require('../../apps/driveview/search')({ settings, legacy, model, t: id, whole: id, message: (k, v) => k.replace(/\{(\w+)\}/g, (_, n) => v[n]),
         moving: () => moving, type: () => typed++, run: (q) => ran.push(q), menu: () => ran.push('MENU'), flash: (s) => flashed.push(s), changed: () => changed++, glyphs: () => ({ KEYS: X, ALL: X, X }) });
     assert.deepStrictEqual([page.list(), store.recent], [['old one', 'old two'], ['old one', 'old two']], '0.4\'s recent.json taken over once (bad rows dropped), into the settings');
     const ids = () => page.sections((x) => x)[0].items.map((r) => r.id);
@@ -2069,7 +2076,7 @@ function wp10Unit() {
     assert.deepStrictEqual([second().title, second().items, second().grid], ['Results for “cats”', [{ id: 'a' }], true]);
     // a later start reads the settings, not the old file
     fs.writeFileSync(legacy, JSON.stringify(['stale']));
-    const again = require('../../apps/jap_ridetube/search')({ settings, legacy, model, t: id });
+    const again = require('../../apps/driveview/search')({ settings, legacy, model, t: id });
     assert.deepStrictEqual(again.list(), store.recent, 'the settings win over recent.json');
     console.log('ok   WP10 search page model: recent.json taken over, 10 newest first, Clear, typing parked only, the results row');
 }
@@ -2327,7 +2334,7 @@ async function wp12Frames(x) {
       assert.ok(t3().y > y0 + 50, 'dragged down: the page moved (' + y0 + ' -> ' + t3().y + ')');
       // the controller's touchpad: touch mode on while the page shows; two fingers up = the page goes up with them
       // (natural, as on an iPhone), down = it comes back; one finger or a lifted hand (Z1 = 2): nothing
-      await until(() => car.sets.indexOf('de.bmw.infotainment.controlelements.FrontCCU.ccsControlTouchCCU=TOUCH_AKTIV') >= 0, 2000, 'touch mode on while RideTube shows');
+      await until(() => car.sets.indexOf('de.bmw.infotainment.controlelements.FrontCCU.ccsControlTouchCCU=TOUCH_AKTIV') >= 0, 2000, 'touch mode on while MyTube shows');
       assert.ok(car.padH, 'the touchpad watched');
       const pad = (y1, y2, z) => car.padH({ statusSystemModeFrontSide: 3, touchCoordinatesX1FrontSide: 200, touchCoordinatesY1FrontSide: y1, touchCcoordinatesX2FrontSide: y2 ? 280 : 0, touchCoordinatesY2FrontSide: y2 || 0, touchCoordinatesZ1FrontSide: z || 0 });
       const lift = () => car.padH({ statusSystemModeFrontSide: 3 });

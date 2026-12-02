@@ -20,6 +20,9 @@ import sys
 import tempfile
 import threading
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -164,7 +167,13 @@ class Pipeline:
     def check_audio(self, src_m4a, out_m4a):
         a = atoms(out_m4a)
         self.assertLess(a.index('moov'), a.index('mdat'), a)
-        self.assertEqual(packets(out_m4a, 'a:0'), packets(src_m4a, 'a:0'))  # every sample, same size+duration
+        actual, source = packets(out_m4a, 'a:0'), packets(src_m4a, 'a:0')
+        self.assertEqual([size for _, size in actual], [size for _, size in source])
+        # ffprobe can omit the first fragmented packet's duration or report a
+        # different last-packet duration after the container's trailing edit.
+        self.assertEqual(actual[1:-1], source[1:-1])
+        durations = [float(probe(p, 'format=duration')['format']['duration']) for p in (out_m4a, src_m4a)]
+        self.assertAlmostEqual(*durations, delta=0.05)
         r = subprocess.run([FF, '-v', 'error', '-i', out_m4a, '-f', 'null', '-'], capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stderr), (0, ''))
 
@@ -454,15 +463,18 @@ class Ranged(unittest.TestCase, Pipeline):
     def test_gate_one_connection_until_set(self):
         gate, n = threading.Event(), len(self.srv.data)
         out, seen = os.path.join(self.tmp, 'gated.m4a'), []
+        started = len(self.srv.seen)
+        before_open = []
 
         def on_chunk(p, d):
-            seen.append(threading.active_count())
+            seen.append(p)
             if len(seen) == 3:
+                before_open[:] = [request[0] for request in self.srv.seen[started:]]
                 gate.set()
         ytfetch.ranged_get(self.url, {}, out, n, on_chunk, conns=4, first=50000, chunk=70000, gate=gate)
         with open(out, 'rb') as f:
             self.assertEqual(f.read(), self.srv.data)
-        self.assertEqual(seen[:3], sorted(seen[:3]), 'in order while gated')
+        self.assertEqual(before_open, ['bytes=0-49999', 'bytes=50000-119999', 'bytes=120000-189999'])
         self.srv.ranges = False
         try:
             with self.assertRaises(OSError):  # an error releases the gated workers: no hang
@@ -615,7 +627,7 @@ def make_certs(d):
                 'authorityKeyIdentifier=keyid\n')
     later = ['-not_before', '20990101000000Z', '-not_after', '21000101000000Z']
     openssl('req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-keyout', 'ca.key',
-            '-out', 'ca.pem', '-subj', '/CN=RideTube test CA', '-days', '30', '-config', 'ext.cnf', '-extensions', 'ca',
+            '-out', 'ca.pem', '-subj', '/CN=MyTube test CA', '-days', '30', '-config', 'ext.cnf', '-extensions', 'ca',
             cwd=d)
     openssl('req', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-keyout', 'future.key',
             '-out', 'future.csr', '-subj', '/CN=localhost', cwd=d)
@@ -768,13 +780,13 @@ class Playable(unittest.TestCase):
             self.assertEqual(ytfetch.unplayable({'live_status': live, 'formats': [https]}),
                              "Live videos can't be played yet")
         self.assertIn("can't play", ytfetch.unplayable({'formats': [hls]}))
-        self.assertEqual(ytfetch.unplayable({'formats': [dict(https, vcodec='vp09')]}), 'YouTube offers this video in no format RideTube can play')
+        self.assertEqual(ytfetch.unplayable({'formats': [dict(https, vcodec='vp09')]}), 'YouTube offers this video in no format MyTube can play')
         vp9 = dict(https, vcodec='vp9', ext='webm')
         self.assertIsNone(ytfetch.unplayable({'formats': [vp9]}))   # VP9 only: plays
-        self.assertEqual(ytfetch.unplayable({'formats': [vp9]}, avc1=True), 'YouTube offers this video in no format RideTube can play')
+        self.assertEqual(ytfetch.unplayable({'formats': [vp9]}, avc1=True), 'YouTube offers this video in no format MyTube can play')
         self.assertIn("can't play", ytfetch.unplayable({'formats': [dict(hls, vcodec='vp9', ext='webm')]}))
         self.assertEqual(ytfetch.unplayable({'formats': [dict(https, vcodec='vp09.02.51.10.01.09.16.09.00', ext='webm')]}),
-                         'YouTube offers this video in no format RideTube can play')   # HDR: not profile 0
+                         'YouTube offers this video in no format MyTube can play')   # HDR: not profile 0
         audio = {'ext': 'm4a', 'vcodec': 'none', 'protocol': 'https'}
         self.assertTrue(ytfetch.usable({'formats': [vp9, audio]}))
         self.assertFalse(ytfetch.usable({'formats': [vp9, audio]}, avc1=True))
@@ -950,7 +962,7 @@ class Update(unittest.TestCase):
         self.release('2026.11.12')
         self.assertEqual(self.run_update()[1][0]['state'], 'updated')
         old = self.current()['pyz']
-        fake_zipapp(self.bundled, '2026.11.20')            # a RideTube service with a newer yt-dlp
+        fake_zipapp(self.bundled, '2026.11.20')            # a MyTube service with a newer yt-dlp
         self.release('2026.11.20')
         self.srv.seen.clear()
         self.assertEqual(self.run_update(), (0, [{'ev': 'ytdlp', 'state': 'current', 'version': '2026.11.20', 'bundled': '2026.11.20'}]))
@@ -1141,6 +1153,57 @@ class Redirect(unittest.TestCase):
         self.assertIsNone(ytfetch.redirect({'_type': 'url', 'ie_key': 'Generic', 'url': 's6NUEu1x64I'}))
         self.assertIsNone(ytfetch.redirect({'_type': 'url', 'ie_key': 'Youtube', 'url': 'https://evil.example/x'}))
         self.assertIsNone(ytfetch.redirect(ok))
+
+
+class StartupScheduling(unittest.TestCase):
+    def test_audio_starts_before_video_index_only_when_needed(self):
+        for video_only in (False, True):
+            with self.subTest(video_only=video_only), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                args = SimpleNamespace(id='TestVideo01', lease=None, pyz=None, cache_dir=tmp, height=480,
+                                       avc1=False, info=None, video_only=video_only, stream=True, dir=tmp)
+                audio_started = threading.Event()
+                info = {'id': args.id, 'title': 'Synthetic clip', 'duration': 120}
+
+                def audio(*_args):
+                    source = directory / 'audio.src.m4a'
+                    source.write_bytes(b'fixture')
+                    audio_started.set()
+                    return str(source)
+
+                def plan(*_args):
+                    self.assertEqual(audio_started.wait(0 if video_only else 2), not video_only)
+                    return {'test': True}
+
+                def finish(_args, _meta, chosen, thread, done):
+                    self.assertEqual(chosen, {'test': True})
+                    if video_only:
+                        self.assertIsNone(thread)
+                        self.assertFalse(done)
+                    else:
+                        thread.join(2)
+                        self.assertEqual(done, {'ok': True})
+                        self.assertTrue((directory / 'audio.m4a').is_file())
+                    return 0
+
+                class Downloader:
+                    def __init__(self, params):
+                        self.params = params
+
+                    @staticmethod
+                    def sanitize_info(data):
+                        return data
+
+                def flatten(_src, dst, **_kwargs):
+                    return Path(dst).write_bytes(b'fixture'), 1000
+
+                with patch.multiple(ytfetch, install_dns=lambda _: None,
+                                    load_ytdlp=lambda *_: SimpleNamespace(YoutubeDL=Downloader),
+                                    ydl_params=lambda *_: {}, extract=lambda *_: info,
+                                    unplayable=lambda *_: None, fetch_cover=lambda *_: None,
+                                    audio_ranged=audio, flatten_m4a=flatten, plan_stream=plan,
+                                    fetch_stream=finish, emit=lambda **_: None):
+                    self.assertEqual(ytfetch.fetch(args), 0)
 
 
 if __name__ == '__main__':
