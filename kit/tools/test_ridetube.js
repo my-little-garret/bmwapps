@@ -2372,7 +2372,7 @@ async function wp12Frames(x) {
       assert.ok(tile, 'the pointer landed on a video: ' + fk);
       { const RP = require(path.join(hu.kitDir, 'record')).Recorder.prototype, seen = [], os = RP.strokeRoundRect; RP.strokeRoundRect = function (x, y, w, h, r, lw, c) { seen.push([w, lw, c]); return os.apply(this, arguments); };
         disp._focus(null); await settle(); disp._focus(at); await sleep(300); await settle(); RP.strokeRoundRect = os;
-        assert.ok(seen.some(([w, lw, c]) => c === '#ffffff' && lw === 4 && w > 300), 'the selected tile: a white frame'); }
+        assert.ok(seen.some(([w, lw, c]) => c === '#8ebeff' && lw === 3 && w > 300), 'the selected tile: a light blue frame'); }
       const nPlay = d.cmds('play').length;
       await one(300, 300); lift();
       await until(() => d.cmds('play').length > nPlay, 2000, 'a tap on the pad plays the video under the pointer');

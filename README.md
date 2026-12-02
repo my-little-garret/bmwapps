@@ -4,6 +4,16 @@
 
 [JustAnotherPU/RideTube](https://github.com/JustAnotherPU/ridetube)를 기반으로 만든 비공식 실험판입니다. BMW, Google 또는 YouTube의 공식 앱이 아닙니다.
 
+## 화면 미리보기
+
+1920×720 iDrive 7 레이아웃을 기준으로 실제 앱의 그리기 코드에 데모 데이터를 넣어 렌더링했습니다. 실차 촬영 사진은 아닙니다.
+
+![마이튜브 한국어 홈 화면](docs/previews/home-ko.png)
+
+![마이튜브 한국어 재생 화면](docs/previews/player-ko.png)
+
+스틸 이미지는 *Big Buck Bunny*에서 프레임을 추출해 크기를 조정했습니다. © 2008 Blender Foundation / www.bigbuckbunny.org. [작품 및 이용 조건](https://peach.blender.org/about/) · [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)
+
 ## 차량에서 설치
 
 1. 차량에서 휴대폰 테더링을 연결한 뒤 **MGU Store → Settings → Add source**를 엽니다.
