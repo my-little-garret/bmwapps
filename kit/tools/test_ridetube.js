@@ -1379,7 +1379,7 @@ async function appFrames() {
         const sends = () => d.cmds('send_logs').length;
         const APP = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'apps', 'driveview', 'app.json'), 'utf8')).version;
         // MyTube only presents reporting when the service has a relay explicitly configured.
-        d.send({ ev: 'hello', service: '0.1.0', caps: ['logs', 'hist', 'health', 'related', 'remote', 'download'] });
+        d.send({ ev: 'hello', service: '0.1.0', caps: ['logs'] });
         await sleep(50);
         hu.handlers.BTN_LOGS();
         await drawn();
