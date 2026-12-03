@@ -2463,25 +2463,61 @@ async function wp12Frames(x) {
       assert.ok(disp.ptrShown(), 'the pointer back');
       await turn(1);
       assert.ok(!disp.ptrShown(), 'a turn of the knob: the pointer goes'); }
-    // the volume (the audio manager's events): MainSink only, 0..100 visual volume (MSP 44 / NT 91 / NT 1), raw fallback, 2 s
+    // the volume (the audio manager's events): MainSink only, the set level (MSP 44 / NT 1); NT 91 and raw only re-read it, 2 s
     { await until(() => car.ev.volumeChanged && car.ev.mainSinkSoundPropertyChanged && car.ev.sinkNotification, 2000, 'volume events subscribed');
       const pill = () => { car.drawn.length = 0; return settle().then(() => sleep(300)).then(settle).then(() => car.drawn.slice()); };
       car.ev.volumeChanged({ sinkID: 1024, volume: 33 });
       assert.ok((await pill()).indexOf('33') < 0, 'non-MainSink volume ignored');
-      // startup MSP 44 seed (20) must not suppress raw volumeChanged before a visual event arrives
+      // the car moves the level it plays at by itself (speed, a prompt): the set level (MSP 44, 20 at start) is unchanged, no pill
       car.ev.volumeChanged({ sinkID: 1, volume: 13 });
-      assert.ok((await pill()).indexOf('13') >= 0, 'raw fallback volume up still works when only seeded at startup');
+      let p0 = await pill();
+      assert.ok(p0.indexOf('13') < 0 && p0.indexOf('20') < 0, 'raw volumeChanged with the set level unchanged: no pill');
+      car.ev.sinkNotification({ sinkID: 1, notification: { type: 91, value: 35 } });
+      car.ev.volumeChanged({ sinkID: 1, volume: 11 });
+      car.ev.volumeChanged({ sinkID: 1, volume: 15 });
+      p0 = await pill();
+      assert.ok(p0.indexOf('35') < 0 && p0.indexOf('11') < 0 && p0.indexOf('15') < 0 && p0.indexOf('20') < 0, 'notification 91 and raw bursts with the set level unchanged: no pill');
+      car.sinkProps = [];
+      car.ev.volumeChanged({ sinkID: 1, volume: 50 });
+      assert.ok((await pill()).indexOf('50') < 0, 'set level unreadable for a moment: still no pill from raw');
+      car.sinkProps = [{ type: 44, value: 20 }];
+      // the same set level told again: nothing changed, no pill
+      car.ev.sinkNotification({ sinkID: 1, notification: { type: 1, value: 20 } });
+      car.ev.mainSinkSoundPropertyChanged({ sinkID: 1, soundProperty: { type: 44, value: 20 } });
+      assert.ok((await pill()).indexOf('20') < 0, 'the same set level again: no pill');
       car.ev.sinkMuteStateChanged({ sinkID: 1, muteState: 'MS_MUTED' });
-      assert.ok((await pill()).indexOf('-') >= 0, 'mute works in raw fallback mode');
+      assert.ok((await pill()).indexOf('-') >= 0, 'mute shows');
       car.ev.sinkMuteStateChanged({ sinkID: 1, muteState: 'MS_UNMUTED' });
-      assert.ok((await pill()).indexOf('13') >= 0, 'unmute in raw fallback shows raw level, not stale visual seed');
+      assert.ok((await pill()).indexOf('20') >= 0, 'unmute shows the set level');
+      // seen on the car: the pill flipped 45 (up) / 30 (down) by itself, the sound unchanged. The set level 45 and the
+      // level the car plays at, 30, came in turn (NT 1 / MSP 44 against NT 91 / raw): only the set level counts now
+      car.sinkProps = [{ type: 44, value: 45 }];
+      car.ev.sinkNotification({ sinkID: 1, notification: { type: 1, value: 45 } });
+      assert.ok((await pill()).indexOf('45') >= 0, 'set level 45 shown once');
+      await sleep(2100);
+      for (let k = 0; k < 3; k++) {
+        car.ev.sinkNotification({ sinkID: 1, notification: { type: 91, value: 30 } });
+        car.ev.volumeChanged({ sinkID: 1, volume: 30 });
+        await sleep(30);
+        car.ev.sinkNotification({ sinkID: 1, notification: { type: 1, value: 45 } });
+        car.ev.mainSinkSoundPropertyChanged({ sinkID: 1, soundProperty: { type: 44, value: 45 } });
+        car.ev.volumeChanged({ sinkID: 1, volume: 45 });
+        const flip = await pill();
+        assert.ok(flip.indexOf('30') < 0 && flip.indexOf('45') < 0, 'set 45 and played 30 in turn: no pill (round ' + k + ')');
+      }
       car.ev.sinkNotification({ sinkID: 1, notification: { type: 1, value: 25 } });
-      assert.ok((await pill()).indexOf('25') >= 0, 'visual volume (NT 1): the pill shows 25');
+      assert.ok((await pill()).indexOf('25') >= 0, 'set volume (NT 1): the pill shows 25');
+      // the knob turned on a car that tells only raw: the set level read again has moved, the pill shows it
+      car.sinkProps = [{ type: 44, value: 26 }];
+      car.ev.volumeChanged({ sinkID: 1, volume: 14 });
+      const p26 = await pill();
+      assert.ok(p26.indexOf('26') >= 0 && p26.indexOf('14') < 0, 'raw with the set level moved: the pill shows the set level 26');
+      car.sinkProps = [{ type: 44, value: 100 }];
       car.ev.sinkNotification({ sinkID: 1, notification: { type: 91, value: 100 } });
       car.ev.mainSinkSoundPropertyChanged({ sinkID: 1, soundProperty: { type: 44, value: 100 } });
       car.ev.volumeChanged({ sinkID: 1, volume: 60 });
       const at100 = await pill();
-      assert.ok(at100.indexOf('100') >= 0 && at100.indexOf('60') < 0, 'visual 100 kept; raw volumeChanged suppressed once visual event seen');
+      assert.ok(at100.indexOf('100') >= 0 && at100.indexOf('60') < 0, 'set level 100 shown; raw value never drawn');
       if (process.env.PILL_PNG) {   // a look at it: the page's last frame, drawn in software (the car draws the same words)
         const { Canvas } = require(path.join(hu.kitDir, 'canvas')), { play } = require(path.join(hu.kitDir, 'record'));
         const rec = hu.lastCv || null;
@@ -2492,6 +2528,7 @@ async function wp12Frames(x) {
       }
       car.ev.sinkNotification({ sinkID: 1, notification: { type: 91, value: 32767 } });
       car.ev.mainSinkSoundPropertyChanged({ sinkID: 1, soundProperty: { type: 44, value: -99 } });
+      car.sinkProps = [{ type: 44, value: 42 }];
       car.ev.mainSinkSoundPropertyChanged({ sinkID: 1, soundProperty: { type: 44, value: 42 } });
       const at42 = await pill();
       assert.ok(at42.indexOf('42') >= 0 && at42.indexOf('32767') < 0 && at42.indexOf('-99') < 0, 'visual down to 42; invalid sentinels ignored');

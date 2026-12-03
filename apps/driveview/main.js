@@ -669,37 +669,73 @@ mgu.run({
         }
 
         /* ---------- the volume: the car's audio manager tells each change; a pill over the page shows it 2 s ---------- */
-        // MainSink carries cabin volume. AudioManager exposes the car's 0..100 visual volume via MSP 44
-        // and sinkNotification 91 / 1; raw volumeChanged stays active until a visual volume event arrives.
-        let vol = null, mainSink = 1, volMuted = false, visVol = null, visSeen = false, rawVol = null, rawMax = VOL_RAW_MAX, volLogs = 0;
+        // MainSink carries cabin volume. The level the driver sets is the 0..100 visual volume: MSP 44 and
+        // sinkNotification 1. Raw volumeChanged and sinkNotification 91 are the level the car plays at, which the
+        // car moves by itself (speed-dependent volume, a prompt lowering the music), so on their own they no longer
+        // show the pill: once the set level is known they only make the app read MSP 44 again, and the pill shows
+        // when that has changed. A car that never tells the set level keeps the old behaviour (91, then raw).
+        let vol = null, mainSink = 1, volMuted = false, visVol = null, visKnown = false, visSeen = false, rawVol = null, rawMax = VOL_RAW_MAX;
+        let volLogs = 0, volSkips = 0, volProxy = null, volAsking = false, volAgain = null, setSeq = 0;
         const isVis = (v) => typeof v === 'number' && v >= 0 && v <= VOL_VIS_MAX;
-        function volShow(v, max, was, muted, visual) {
+        function volShow(v, max, was, muted, src) {
             if (typeof v !== 'number') return;
             const now = Date.now();
             const m = !!muted;
+            if (v === was && m === volMuted) return;                 // nothing the driver would see changed
             const same = vol && now <= vol.until && vol.v === v && vol.muted === m && vol.max === max;
             if (same) { vol.until = now + VOL_MS; return; }
             const dir = m !== volMuted ? 0 : (typeof was === 'number' ? Math.sign(v - was) : 0);
-            if (volLogs < 20) { volLogs++; log.info('volume: ' + (visual ? 'visual ' : 'raw ') + v + '/' + max + (m ? ' muted' : '') + ' (was ' + was + ')'); }
+            if (volLogs < 40) { volLogs++; log.info('volume: shown ' + src + ' ' + v + '/' + max + (m ? ' muted' : '') + ' (was ' + was + ')'); }
             vol = { v, max, dir, muted: m, until: now + VOL_MS };
             dirty = true; kick();
         }
-        function onVisualVol(sink, v) {
+        function volSkip(src, v, why) {
+            if (volSkips < 40) { volSkips++; log.info('volume: not shown ' + src + ' ' + v + ' (' + why + ')'); }
+        }
+        // the level the driver sets: MSP 44 or notification 1
+        function onSetVol(sink, v, src) {
             if (sink !== mainSink || !isVis(v)) return;
+            setSeq++;
             const was = visVol;
             visVol = v;
+            visKnown = true; visSeen = true;
+            volShow(v, VOL_VIS_MAX, was, volMuted, src);
+        }
+        // the level the car plays at moved: read the set level again, show it only if it changed
+        function recheck(src, v) {
+            if (volAsking || !volProxy) { volAgain = { src, v }; return; }
+            volAsking = true;
+            const seq = setSeq;                                       // a set level told meanwhile wins over this read
+            const done = () => { volAsking = false; const a = volAgain; volAgain = null; if (a) recheck(a.src, a.v); };
+            Promise.resolve().then(() => ctx.signals.call(volProxy, 'getListMainSinkSoundProperties', { sinkID: mainSink })).then((sp) => {
+                const props = (sp && sp.listSoundProperties) || [];
+                const ent = props.find((k) => k && k.type === MSP_ENT_VOL);
+                if (seq !== setSeq) volSkip(src, v, 'set level told meanwhile');
+                else if (!ent || !isVis(ent.value)) volSkip(src, v, 'set level unreadable');
+                else if (ent.value === visVol) volSkip(src, v, 'set level ' + visVol + ' unchanged');
+                else onSetVol(mainSink, ent.value, 'msp44 after ' + src);
+            }, (e) => volSkip(src, v, 'read failed: ' + e)).then(done, done);
+        }
+        // the level the car plays at: notification 91
+        function onPlayVol(sink, v) {
+            if (sink !== mainSink || !isVis(v)) return;
+            if (visKnown) { recheck('nt91', v); return; }
+            const was = visVol;                                       // no set level on this car: the old way
+            visVol = v;
             visSeen = true;
-            volShow(v, VOL_VIS_MAX, was, volMuted, true);
+            volShow(v, VOL_VIS_MAX, was, volMuted, 'nt91');
         }
         function onRawVol(sink, v) {
             if (sink !== mainSink || typeof v !== 'number' || v < 0) return;
             const was = rawVol;
             rawVol = v;
             rawMax = Math.max(rawMax, v);
+            if (visKnown) { recheck('raw', v); return; }
             if (visSeen) return;
-            volShow(v, rawMax, was, volMuted, false);
+            volShow(v, rawMax, was, volMuted, 'raw');
         }
         Promise.resolve().then(() => ctx.signals.proxy('org.genivi.am.commandinterface.CommandControl', '1')).then((p) => {
+            volProxy = p;
             ctx.signals.call(p, 'getListMainSinks', {}).then((r) => {
                 const l = (r && r.listMainSinks) || [];
                 log.info('volume: sinks ' + l.map((k) => k.sinkID + ' ' + JSON.stringify(k.name) + ' ' + k.volume + ' ' + k.muteState).join(', '));
@@ -712,23 +748,28 @@ mgu.run({
                 return ctx.signals.call(p, 'getListMainSinkSoundProperties', { sinkID: mainSink }).then((sp) => {
                     const props = (sp && sp.listSoundProperties) || [];
                     const ent = props.find((k) => k && k.type === MSP_ENT_VOL);
-                    if (ent && isVis(ent.value) && visVol === null) visVol = ent.value;
+                    if (ent && isVis(ent.value)) {
+                        if (visVol === null) visVol = ent.value;
+                        visKnown = true;
+                    }
+                    log.info('volume: set level ' + (ent ? ent.value : 'none') + (visKnown ? '' : ' (raw and 91 show the pill)'));
                 }, () => {});
             }, (e) => log.warn('volume: sinks ' + e));
             ctx.signals.on(p, 'mainSinkSoundPropertyChanged', (m) => {
-                if (m && m.soundProperty && m.soundProperty.type === MSP_ENT_VOL) onVisualVol(m.sinkID, m.soundProperty.value);
+                if (m && m.soundProperty && m.soundProperty.type === MSP_ENT_VOL) onSetVol(m.sinkID, m.soundProperty.value, 'msp44');
             }, log);
             ctx.signals.on(p, 'sinkNotification', (m) => {
                 const n = m && m.notification;
-                if (n && (n.type === NT_ACT_VOL || n.type === NT_ENT_VOL)) onVisualVol(m.sinkID, n.value);
+                if (n && n.type === NT_ENT_VOL) onSetVol(m.sinkID, n.value, 'nt1');
+                else if (n && n.type === NT_ACT_VOL) onPlayVol(m.sinkID, n.value);
             }, log);
             ctx.signals.on(p, 'volumeChanged', (m) => { if (m) onRawVol(m.sinkID, m.volume); }, log);
             ctx.signals.on(p, 'sinkMuteStateChanged', (m) => {
                 if (!m || m.sinkID !== mainSink) return;
                 const next = m.muteState === 'MS_MUTED' || m.muteState === 1;
-                const cur = visSeen ? visVol : rawVol;
-                const max = visSeen ? VOL_VIS_MAX : rawMax;
-                volShow(cur, max, cur, next, visSeen);
+                const cur = visSeen || visKnown ? visVol : rawVol;
+                const max = visSeen || visKnown ? VOL_VIS_MAX : rawMax;
+                volShow(cur, max, cur, next, 'mute');
                 volMuted = next;
             }, log);
         }).catch((e) => log.warn('volume: ' + e));
