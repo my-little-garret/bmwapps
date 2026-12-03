@@ -277,6 +277,20 @@ async function main() {
             'player metadata: no title, artist, album or cover']);
     });
 
+    await t('the car\'s audio connections (0.1.4): each change logged once, ours marked; the same list again not', async () => {
+        assert.strictEqual(typeof subs.listOfMainConnections, 'function', 'subscribed');
+        const n = logs.length;
+        subs.listOfMainConnections([{ mainConnectionID: 21, sourceID: 1046, sinkID: 1024, connectionState: 'CS_CONNECTED' }]);
+        subs.listOfMainConnections([{ mainConnectionID: 21, sourceID: 1046, sinkID: 1024, connectionState: 'CS_CONNECTED' }]);
+        subs.listOfMainConnections([{ mainConnectionID: 21, sourceID: 1046, sinkID: 1024, connectionState: 'CS_CONNECTED' },
+            { mainConnectionID: 30, sourceID: 140, sinkID: 2, connectionState: 'CS_CONNECTING' }]);
+        subs.listOfMainConnections([]);
+        assert.deepStrictEqual(logs.slice(n).filter((l) => /^audio connections/.test(l)), [
+            'audio connections: 21:1046>1024 CONNECTED (ours)',
+            'audio connections: 21:1046>1024 CONNECTED (ours), 30:140>2 CONNECTING',
+            'audio connections: none']);
+    });
+
     await t('clock ticks forwarded to ytdec (mono ms) and as time events', async () => {
         subs.currentItemTime({ elapsed: 0, total: 1 }); // ignored
         subs.playerState('PLAYER_STATE_PLAY');
@@ -2637,7 +2651,9 @@ async function main() {
         const wrong = Date.parse('2026-10-13T08:00:00Z');
         assert.ok(wrong < built);
         const job = (id) => { d.spawnJob(['extract', '--cache-dir', cache, '--', id, path.join(tmp, id + '.json')]); };
-        const jobArgv = async (id) => { await waitUntil(() => fs.existsSync(ctl + '.extract') && JSON.parse(fs.readFileSync(ctl + '.extract', 'utf8')).argv.indexOf(id) >= 0); return JSON.parse(fs.readFileSync(ctl + '.extract', 'utf8')).argv; };
+        // (the fake fetcher may be writing the file: a partial one is read again)
+        const argvOf = () => { try { return JSON.parse(fs.readFileSync(ctl + '.extract', 'utf8')).argv; } catch (e) { return null; } };
+        const jobArgv = async (id) => { let a = null; await waitUntil(() => (a = argvOf()) && a.indexOf(id) >= 0); return a; };
         job('ClockRight1');
         assert.deepStrictEqual(await jobArgv('ClockRight1'), ['extract', '--cache-dir', cache, '--', 'ClockRight1', path.join(tmp, 'ClockRight1.json')], 'the clock right: no flag');
         d.opts.now = () => wrong;

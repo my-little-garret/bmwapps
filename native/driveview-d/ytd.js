@@ -26,7 +26,7 @@ const MEDIA_FILES = ['audio.m4a', 'index.bin', 'video.h264'];
 const VIDEO_DIR_MODE = 0o711;
 // thumb.rgba length -> [w, h]: 160x90 in caches from older proxies, 320x180 since 0.1.6
 const THUMB_SIZES = { 57600: [160, 90], 230400: [320, 180] };
-const VERSION = '0.1.3';   // component.json's (test_ytd.js checks): sent with a log report
+const VERSION = '0.1.4';   // component.json's (test_ytd.js checks): sent with a log report
 // the day this build was released (UTC), bumped with VERSION at each release (tools/release.py refuses one in the
 // future). A head unit clock before it is provably wrong: only then does TLS skip the certificate dates (certTime)
 const BUILT = '2026-12-02';
@@ -1219,9 +1219,28 @@ Audio.prototype.init = async function () {
         const r = mp.subscribe({ name: 'currentItemMetadata', onReceive: safe((v) => this.opts.log('player metadata: ' + metadataLine(v))) });
         if (r && typeof r.catch === 'function') r.catch(() => {});
     } catch (e) { /* not in this firmware's MediaPlayer */ }
+    // (0.1.4) every change of the car's audio connections, logged once per change: a navigation prompt over MyTube shows
+    // its source, sink and state here, so how this car routes announcements is known before MyTube is turned down for them
+    try {
+        let last = null;
+        const r = cc.subscribe({ name: 'listOfMainConnections', onReceive: safe((v) => {
+            const line = connLine(v);
+            if (line === last) return;
+            last = line;
+            this.opts.log('audio connections: ' + line);
+        }) });
+        if (r && typeof r.catch === 'function') r.catch((e) => this.opts.log('audio connections: not told (' + e + ')'));
+    } catch (e) { this.opts.log('audio connections: not told (' + e + ')'); }
     this.cc = cc;
     this.mp = mp;
 };
+// "7:1046>1024 CONNECTED (ours), 15:129>387 CONNECTED" ('none' when empty): the car's main connections in one line
+function connLine(v) {
+    const l = (Array.isArray(v) ? v : []).filter((c) => c && typeof c === 'object');
+    if (!l.length) return 'none';
+    return l.map((c) => c.mainConnectionID + ':' + c.sourceID + '>' + c.sinkID +
+        (c.connectionState != null ? ' ' + String(c.connectionState).replace(/^CS_/, '') : '') + (c.sourceID === SOURCE_ID ? ' (ours)' : '')).join(', ');
+}
 Audio.prototype.waitAvailable = async function () {
     const end = Date.now() + this.opts.availWaitMs;
     while (!(await this.cc.isAvailable())) {

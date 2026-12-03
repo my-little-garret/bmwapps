@@ -1,7 +1,7 @@
 {
   "id": "driveview-d",
   "kind": "tool",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "license": "GPL-3.0-or-later",
   "title": "MyTube service",
   "description": "The car side of MyTube, an unofficial client for YouTube: yt-dlp (from its official release, run in mgu-python) fetches as the daemon's own internet uid; search, feeds and thumbnails on the car's own Node (no Node.js 22 needed); audio through the BMW MediaPlayer, video decoded by ytdec into the mgu-render video layer; TV device sign-in; controlled by the MyTube app over /run/driveview-d/ctl.sock",

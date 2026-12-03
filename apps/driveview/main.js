@@ -70,6 +70,7 @@ function count(n, one, other, tr) {
     return s.replace(/\{count\}/g, String(n));
 }
 const { setImage } = require('./kit/record');
+const { listSheet } = require('./kit/sheet');
 const { HMI } = require('./kit/display');
 const Parked = require('./kit/parked');
 const { Touchpad, TouchMode, MODE: PAD_MODE } = require('./kit/touchpad');
@@ -999,13 +1000,32 @@ mgu.run({
         const PAGES = {};
         // while something plays: back to the player (the bar's Now playing, where the kit runs the screen)
         const PLAYING = ['player', 'Playing', (cv, x, y, c) => { [10, 20, 14].forEach((h, k) => cv.roundRect(x - 15 + k * 11, y + 8 - h, 8, h + 8, 2, c)); }];
+        // Settings at the rail's foot (0.1.5): the kit's settings sheet straight over the page, Video while driving first
+        // (it was reachable only through Search -> Menu -> the HMI menu's end); the HMI menu where no sheet can be drawn
+        const SETTINGS = ['settings', 'Settings', (cv, x, y, c) => {     // a gear: eight teeth round a ring
+            for (let k = 0; k < 8; k++) {
+                const a = k * Math.PI / 4;
+                cv.line(x + Math.cos(a) * 10, y + Math.sin(a) * 10, x + Math.cos(a) * 17, y + Math.sin(a) * 17, 6, c);
+            }
+            cv.arc(x, y, 5, 13, 0, 360, c);
+        }];
+        const FIRST = ['video_driving'];
+        function openSettings() {
+            const order = settings.schema.filter((s) => FIRST.indexOf(s.key) >= 0)
+                .concat(settings.schema.filter((s) => FIRST.indexOf(s.key) < 0));
+            const view = Object.create(settings, { schema: { value: order } });   // the same values, saved and told as before
+            const sh = listSheet(view, null, { version: APP_VERSION });
+            sh.settings = true;
+            if (ctx.sheet && ctx.sheet(sh)) return;
+            ui.open('MAIN');
+        }
         const railSel = () => (mode === 'results' ? 'search' : mode === 'channel' ? 'subs' : mode === 'list' ? 'pl' : mode === 'signin' ? 'home' : mode);   // the entry lit
         function drawRail(cv) {
             const sel = railSel(), bottom = H + (cv.own ? cv.extra : 0);
             cv.fillRect(12 + RX, cv.own ? 0 : TOP, RAIL_W - RX - 12, cv.own ? bottom : bottom - TOP, C.rail);
             cv.fillRect(RAIL_W - 1, cv.own ? 0 : TOP, 1, cv.own ? bottom : bottom - TOP, C.edge);
             const rail = RAIL.concat(RAIL_MORE.filter((r) => model.can(r[3])));
-            const items = cv.own && model.active() ? rail.concat([PLAYING]) : rail;
+            const items = (cv.own && model.active() ? rail.concat([PLAYING]) : rail).concat([SETTINGS]);
             // where the kit runs the screen the entries share the whole strip, top to bottom (20/11: Badre saw an empty band
             // above Search); under the HMI's tabs they start below them, as before
             const n = items.length, pitch = cv.own ? bottom / n : Math.min(100, (bottom - 156) / (n - 1));
@@ -1015,7 +1035,7 @@ mgu.run({
                 glyph(cv, cx, cy - 8, on ? C.ink : C.dim, bg);
                 cv.text(fit(cv, translate(name === 'Subscriptions' ? 'Subs' : name === 'Watch later' && dict.Later ? 'Later' : name === 'Library' && dict.Lib ? 'Lib' : name), 18, 90, { literal: true, font: on ? 'bold' : 'label' }), cx, cy + 34, 18, on ? C.ink : C.dim, { literal: true, align: 'center', font: on ? 'bold' : 'label' });
                 const th = Math.min(84, Math.floor(pitch));     // (more entries: the targets as tall as the pitch, never overlapping)
-                if (cv.own) cv.target(16 + RX, cy + 4 - th / 2, 92, th, () => show(m === 'search' ? 'results' : m), 'rail:' + m, 16);
+                if (cv.own) cv.target(16 + RX, cy + 4 - th / 2, 92, th, () => (m === 'settings' ? openSettings() : show(m === 'search' ? 'results' : m)), 'rail:' + m, 16);
             });
         }
 
@@ -2202,7 +2222,11 @@ mgu.run({
             if (key === 'language') relang();
             if (key !== 'video_driving') return;
             if (settings.get('video_driving') !== true) { riskAgreed = false; if (mode === 'risk' && riskAsk) { riskAsk = false; goBack(riskFrom); } }
-            else if (!riskAgreed && mode !== 'risk') { riskFrom = mode; show('risk'); }
+            else if (!riskAgreed && mode !== 'risk') {
+                // switched on in the settings sheet: the sheet gives way to the disclaimer (I agree), then the page
+                if (ctx.display && ctx.display.sheet) ctx.display.closeSheet();
+                riskFrom = mode; show('risk');
+            }
         });
         if (ctx.hmiLanguage) ctx.hmiLanguage(() => relang());   // the country follows the car in every mode
         log.info('ridetube app started');

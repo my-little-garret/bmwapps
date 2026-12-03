@@ -1664,7 +1664,28 @@ async function wp5Frames(x) {
     d.send({ ev: 'hello', service: '0.4.0', caps: ['health', 'related', 'hist'] });
     await sleep(100); await drawn();
     assert.deepStrictEqual(wp5.visible.slice(-2), [['BTN_HIST', true], ['BTN_HEALTH', true]], 'the menu entries shown');
-    assert.deepStrictEqual(railOk(), ['rail:search', 'rail:home', 'rail:subs', 'rail:wl', 'rail:pl', 'rail:hist'], 'History on the rail');
+    assert.deepStrictEqual(railOk(), ['rail:search', 'rail:home', 'rail:subs', 'rail:wl', 'rail:pl', 'rail:hist', 'rail:settings'], 'History on the rail, Settings at its foot');
+    // (0.1.5) Settings at the rail's foot: the settings sheet over the page, Video while driving its first row;
+    // switched on there, the sheet gives way to the disclaimer (Cancel: off again, back on the page)
+    const uiOpened = [], uiOpen = hu.ui.open;
+    hu.ui.open = function (n) { uiOpened.push(n); return uiOpen.apply(this, arguments); };
+    tgt('rail:settings').run();
+    await sleep(50);
+    hu.ui.open = uiOpen;
+    assert.ok(disp.sheet && disp.sheet.settings, 'Settings: the settings sheet over the page');
+    const vrow = disp.sheet.rows()[0];
+    assert.ok(/^Video while driving/.test(vrow.label) && vrow.kind === 'toggle' && vrow.on === false, 'Video while driving first: ' + JSON.stringify(vrow));
+    assert.strictEqual(disp.sheet.rows().length, hu.ctx.settings.schema.filter((s) => !s.hidden).length, 'every setting there');
+    assert.deepStrictEqual(uiOpened, [], 'not the HMI menu');
+    disp.sheet.focus = 0; disp.sheet.choose();
+    await sleep(300); await drawn();
+    assert.strictEqual(disp.sheet, null, 'switched on: the sheet closed');
+    assert.ok(tgt('risk:ok') && tgt('risk:cancel'), 'the disclaimer: ' + keys());
+    tgt('risk:cancel').run();
+    await sleep(300); await drawn();
+    assert.strictEqual(hu.ctx.settings.get('video_driving'), false, 'Cancel: off again');
+    assert.ok(tgt('rail:home'), 'back on the page: ' + keys());
+    console.log('ok   rail Settings: the settings sheet, Video while driving first, its disclaimer');
     // History: a feed page; a Short hidden unless the setting shows them
     tgt('rail:hist').run();
     await until(() => d.cmds('feed').slice(-1)[0].which === 'hist', 2000, 'History asked');
@@ -1781,7 +1802,7 @@ async function wp5Frames(x) {
     // watch-next: a video ends with the list done -> related asked, its first video after 5 s
     await on('RELATED0001', 1000);
     hu.handlers.BTN_HOME(); await sleep(50); await drawn();     // browsing while it plays: History and Playing fit
-    assert.deepStrictEqual(railOk().slice(-2), ['rail:hist', 'rail:player'], 'the rail with History and Playing');
+    assert.deepStrictEqual(railOk().slice(-3), ['rail:hist', 'rail:player', 'rail:settings'], 'the rail with History, Playing and Settings');
     tgt('rail:player').run(); await drawn();
     d.send({ ev: 'state', state: 'ended', id: 'RELATED0001' });
     await sleep(80); await drawn();
