@@ -59,7 +59,7 @@ Every internet request runs as the daemon's fetch uid (below, "Internet: the fet
 - Buffering: if playback catches up with the download, the `state` event says `buffering: true`
   until enough data is there again.
 - Search: InnerTube (`/youtubei/v1/search`) from the daemon, through the same fetch helper.
-- Thumbnails: `thumb.js` in jap-node22 fetches `i.ytimg.com/vi/<id>/mqdefault.jpg` (8 s, no
+- Thumbnails: `thumb.js` in the car's own Node 8 (`/usr/bin/node`, as the daemon; no jap-node22 since MyTube 0.1.4) fetches `i.ytimg.com/vi/<id>/mqdefault.jpg` (8 s, no
   redirects, ≤ 2 MB, any status but 200 fails: private videos get a 404 placeholder), decodes it
   with the vendored jpeg-js decoder (baseline and progressive; the car has no image library),
   resamples to 320x180 if needed and writes 230400 bytes RGBA on stdout. DNS: the uplink lease's
@@ -152,13 +152,13 @@ as root, and `check.sh` still checks the shipped `ytdlp.pyz`. The `ytdlp` comman
 ## Self-check on the car (root)
 
     /var/opt/mgu-python/current/bin/python3 -I /var/opt/driveview-d/current/ytfetch.py check --cache-dir /var/opt/driveview-d/cache/ytdlp
-    U=$(sed 's/.*"fetch":\([0-9]*\).*/\1/' /var/opt/driveview-d/state/uids.json); /var/opt/mgu-python/current/bin/python3 -I -c "import os,sys;u=int(sys.argv[1]);os.setgroups([]);os.setgid(u);os.setuid(u);os.execv('/var/opt/jap-node22/current/bin/node',['node','/var/opt/driveview-d/current/thumb.js','dQw4w9WgXcQ'])" $U | wc -c    # 230400
+    U=$(sed 's/.*"fetch":\([0-9]*\).*/\1/' /var/opt/driveview-d/state/uids.json); /var/opt/mgu-python/current/bin/python3 -I -c "import os,sys;u=int(sys.argv[1]);os.setgroups([]);os.setgid(u);os.setuid(u);os.execv('/usr/bin/node',['node','/var/opt/driveview-d/current/thumb.js','dQw4w9WgXcQ'])" $U | wc -c    # 230400
     sh /var/opt/driveview-d/current/check.sh    # offline; exit 0
 
 The first two need the internet, which the uplink gives the fetch uid, never root: `ytfetch.py check`
 drops to that uid itself (from `state/uids.json`); `thumb.js` does not, so the second line runs it
 as that uid. `check.sh` is the install `check`: yt-dlp (and `yt_dlp_ejs`) import from
-`ytdlp.pyz` in mgu-python, and node22 loads the JPEG decoder and `thumb.js`.
+`ytdlp.pyz` in mgu-python, and the car's Node 8 loads the JPEG decoder and `thumb.js`.
 
 ## Control socket `/run/driveview-d/ctl.sock` (`<app uid>:root` 0600, below "Security notes"), JSON lines
 
@@ -191,7 +191,7 @@ App → daemon (every `case` of `onLine` in `ytd.js`, no more, no fewer: `test_y
 | `{"cmd":"playlists"}` | → `playlists` (the account's playlists, or error as `feed`) |
 | `{"cmd":"playlist","id":".."}` | → `playlist` (its videos, or error as `feed`, or `bad playlist`) |
 | `{"cmd":"send_logs","app":"0.4.0"}` | the recent log and the health check's lines, redacted, to the log relay (below, "Log reports") → `logs_sent` or `logs_error`; a second one while one is on its way is ignored |
-| `{"cmd":"health"}` | 0.4.0, cap `health`: → one `{"ev":"health","key","ok","text"}` per check as each one ends, then `{"ev":"health","done":true}`, all within about 8 s. The 12 keys: `service`, `node`, `node22`, `python`, `ytdlp`, `uid`, `lease`, `dns`, `tls`, `free`, `audio`, `socket` (`ytdlp`, `dns` and `tls` from `ytfetch.py check --json`, run as the fetch uid). Every key is answered; a check that could not run says `not checked: <why>`. `text` is one short line with no address (IP, MAC), video id or title |
+| `{"cmd":"health"}` | 0.4.0, cap `health`: → one `{"ev":"health","key","ok","text"}` per check as each one ends, then `{"ev":"health","done":true}`, all within about 8 s. The 11 keys (`node22` dropped in 0.1.3: no jap-node22): `service`, `node`, `python`, `ytdlp`, `uid`, `lease`, `dns`, `tls`, `free`, `audio`, `socket` (`ytdlp`, `dns` and `tls` from `ytfetch.py check --json`, run as the fetch uid). Every key is answered; a check that could not run says `not checked: <why>`. `text` is one short line with no address (IP, MAC), video id or title |
 | `{"cmd":"related","id":".."}` | 0.4.0, cap `related`: → `{"ev":"related","id","items":[item]}` (the TVHTML5 watch-next tiles, the video itself left out, ≤ 100; kept 10 min per video and language) or `{"ev":"related","id","error"}` (`bad id`, `related offline`) |
 | `{"cmd":"comments","id":"..","sort":s}` | 0.5.9, cap `comments`: → `{"ev":"comments","id","sort","items":[{"a":author,"t":text,"l":likes,"r":replies,"w":when,"i":its id,"p":its author's picture URL}],"count"}` (`sort`: `top` (the default) or `new`, the sort menu's second item; `count`: the watch page's comment count as it shows it, "2,4 k", or ""; the watch page's comments as the WEB client reads them, anonymous, in hello's language; ≤ 40, ≤ 600 characters each; `p` only on YouTube's image hosts, else ""; kept 10 min per sort, with each thread's replies continuation) or `{"ev":"comments","id","sort","error"}` (`bad id`, `comments offline`). Only the count is logged |
 | `{"cmd":"replies","id":"..","c":"..","sort":s}` | 0.5.9, cap `comments`: comment `c`'s (an `i`) first replies, from the continuation the kept comments of that sort hold (the comments asked again when they are gone) → `{"ev":"replies","id","c","items":[item]}` (the comments' item shape, ≤ 20; kept with them) or `{"ev":"replies","id","c","error"}` (`none`: it has no replies continuation, `offline`, `bad id`). Only the count is logged |
@@ -428,7 +428,7 @@ daemon then posts one report and the app shows the code the relay answers. Nothi
   who holds an old, expired certificate of one of these hosts, with its private key, and can reach the car's traffic
   could pose as that host. The app says so on screen while it lasts (`hello` `clock`), and the health check's TLS line
   says the dates are skipped. A clock ahead of real time cannot be proven wrong: its errors stay ("Wrong head unit
-  clock"). Thumbnails (`thumb.js`, Node 22) keep the full check, so they do not show while the clock is wrong.
+  clock"). Thumbnails (`thumb.js`, the car's Node 8) keep the full check, so they do not show while the clock is wrong.
 - The daemon runs as root: it talks SOME/IP to BMW's MediaPlayer. Every internet request runs as the fetch uid
   instead (above).
 - ytdec also runs as root (accepted risk, not verified otherwise on the car). It opens the GPU's render node
@@ -499,7 +499,7 @@ JSON block of the page that its script reads. The trust boundaries:
 ## Build and test
 
     node test/test_ytd.js           # fake someip, fake ytdec, fake fetcher, fake youtube.com, fake nft (the phone remote)
-    node test/test_thumb.js         # Node 22+: ffmpeg-made JPEGs (baseline, resampled, progressive via jpegtran); online part skipped offline
+    node test/test_thumb.js         # Node 8+: ffmpeg-made JPEGs (baseline, resampled, progressive via jpegtran); online part skipped offline
     python3.12 -I test/test_ytfetch.py   # ffmpeg fixtures, local Range server (head MP4, ranged == one stream); online part skipped offline
     node test/test_proxy.js         # the Store's proxy: parse, conf, env, CONNECT and SOCKS5 tunnels, fail closed
     python3.12 -I test/test_proxy.py     # the same in ytfetch.py: every connection through it, no local name lookup
@@ -513,8 +513,10 @@ then packs with the MGU Store's `deploy/hu artifact` (`MGU_STORE`; `SOURCE_DATE_
 `tools/vendor_jpeg.sh` fetches the pinned jpeg-js tarball (BSD-3-Clause) from the npm registry,
 checks its sha512 and keeps only `lib/decoder.js` and `LICENSE`.
 
-Requires (catalog `requires`, installed first): mgu-deploy 0.7.0, mgu-python 1.0.2, jap-node22 22.23.4,
-mgu-render 0.6.11 (the video layer).
+Requires (catalog `requires`, installed first): mgu-deploy 0.7.0, mgu-python 1.0.2,
+mgu-render 0.6.11 (the video layer). No jap-node22 since 0.1.3 (MyTube 0.1.4): the daemon and `thumb.js` run on the
+car's own Node 8, and yt-dlp runs with no JS runtime (`ytfetch.py` `NODE`: the visionos client needs no JS solve, and
+without a runtime its default clients still give full-speed https formats; `--node P` hands it one).
 
 Overrides (tests): `MGU_YT_SOMEIP`, `MGU_YT_SRCGEN`, `MGU_YT_YTDEC`, `MGU_YT_CACHE`,
 `MGU_YT_LOGDIR`, `MGU_YT_SOCK`, `MGU_YT_STATE`, `MGU_YT_ACCOUNT`, `MGU_YT_REPORT_URL`, or the `Daemon` constructor options.

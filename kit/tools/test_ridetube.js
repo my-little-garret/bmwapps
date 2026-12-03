@@ -1707,21 +1707,21 @@ async function wp5Frames(x) {
     await drawn();
     assert.ok(texts.indexOf('Checking...') >= 0 && !tgt('health:run'), 'checking: ' + texts.join('|'));
     // (WP4's keys, in the order the probes end; shown in the service's order; "unknown" is not a failure)
-    const HK = ['service', 'node', 'node22', 'python', 'ytdlp', 'uid', 'lease', 'dns', 'tls', 'free', 'audio', 'socket'];
+    const HK = ['service', 'node', 'python', 'ytdlp', 'uid', 'lease', 'dns', 'tls', 'free', 'audio', 'socket'];
     d.send({ ev: 'health', key: 'socket', ok: false, text: 'lock state unknown' });
     d.send({ ev: 'health', key: 'tls', ok: false, text: 'not checked: timeout' });
     HK.filter((k) => k !== 'socket' && k !== 'tls').reverse().forEach((k) => d.send({ ev: 'health', key: k, ok: true, text: k + ' fine' }));
     d.send({ ev: 'health', done: true });
     await sleep(100); await drawn();
     ['Health check', '1 check failed', 'not checked: timeout', 'lock state unknown', 'Run again'].forEach((t) => assert.ok(texts.indexOf(t) >= 0, t + ': ' + texts.join('|')));
-    assert.deepStrictEqual(texts.filter((t) => HK.indexOf(t) >= 0), HK, 'all 12 rows drawn, in the service\'s order');
+    assert.deepStrictEqual(texts.filter((t) => HK.indexOf(t) >= 0), HK, 'all 11 rows drawn, in the service\'s order');
     tgt('health:run').run();
     await until(() => d.cmds('health').length === 2, 2000, 'Run again asks again');
-    d.send({ ev: 'health', key: 'node22', ok: false, text: 'missing' });
+    d.send({ ev: 'health', key: 'node22', ok: false, text: 'missing' });   // an older service's row: no install line (no jap-node22 since 0.1.4)
     d.send({ ev: 'health', key: 'python', ok: false, text: 'missing' });
     d.send({ ev: 'health', done: true });
     await sleep(100); await drawn();
-    assert.ok(texts.includes('Install or update jap-node22 in MGU Store → JustAnotherPU/mgu-apps'), 'Node.js installation instructions');
+    assert.ok(!texts.some((t) => /jap-node22/.test(t) && /Install/.test(t)), 'no Node.js installation instructions: ' + texts.join('|'));
     assert.ok(texts.includes('Install or update mgu-python in MGU Store → robertnisipeanu/mgu-store'), 'Python installation instructions');
     console.log('ok   WP5 health check page: rows ok / failed, Run again');
     // the resume notice: a video the service resumes at 12:34; Start over goes back to 0

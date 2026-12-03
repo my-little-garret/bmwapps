@@ -100,7 +100,6 @@ const FEED_MS = 15000;                                   // a feed with no answe
 const SIGNIN_URL = 'https://www.google.com/device';
 const TOOL_SOURCES = {
     'driveview-d': 'my-little-garret/mytube',
-    'jap-node22': 'JustAnotherPU/mgu-apps',
     'mgu-python': 'robertnisipeanu/mgu-store',
     'mgu-render': 'robertnisipeanu/mgu-store',
     'mgu-inputgate': 'cauliflowermossgrape/idrive7-apps',
@@ -1541,7 +1540,7 @@ mgu.run({
         function playbackHint(missingRenderer) {
             if (!model.connected) return OFF2;
             if (model.state === 'error') {
-                const missing = /(?:\/var\/opt\/)(mgu-python|jap-node22)\/[^\n]*\bENOENT\b/.exec(model.error || '');
+                const missing = /(?:\/var\/opt\/)(mgu-python)\/[^\n]*\bENOENT\b/.exec(model.error || '');
                 if (missing) return installTool(missing[1]);
                 if (model.errorOffline && model.downloaded().length) return translate('Downloaded videos still play - Library');
             }

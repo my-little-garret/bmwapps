@@ -9,7 +9,7 @@ BMW iDrive 7(MGU, ID7)에서 휴대폰 테더링으로 유튜브를 보는 앱�
 3. 해당 소스에서 **MyTube / 마이튜브**를 설치합니다. 차량이 소스를 받아 앱을 빌드하고 함께 제공되는 재생 서비스를 설치합니다.
 4. 스토어에 **재시작 대기**가 표시되면 iDrive 화면을 재시작한 뒤 마이튜브를 엽니다.
 
-차량에는 **MGU Store**와 **`mgu-deploy` 0.7.0 이상**이 필요합니다. RideTube가 정상 재생되는 차량에서는 Node.js 22, Python 3.12, GPU 렌더러와 iDrive 컨트롤러 연결 도구를 재사용합니다. Node.js 22가 설치되어 있지 않고 기본 목록에서도 보이지 않으면 Store에 `JustAnotherPU/mgu-apps`를 추가하고 **Releases**를 선택해 다시 확인하세요. [공용 도구별 최소 버전과 출처](docs/store-tools.ko.md) · [MGU Store 브랜치 설치 형식](https://github.com/robertnisipeanu/mgu-store/blob/main/docs/PUBLISHING.md#3-repo-tree)
+차량에는 **MGU Store**와 **`mgu-deploy` 0.7.0 이상**이 필요합니다. Python 3.12, GPU 렌더러와 iDrive 컨트롤러 연결 도구는 Store 기본 소스에서 자동으로 함께 설치되고, 이미 설치된 차량에서는 그대로 재사용합니다. **0.1.4부터 별도 Node.js 22(`jap-node22`)가 필요 없습니다.** 앱과 재생 서비스는 차량 펌웨어에 내장된 Node만 사용하므로 다른 소스를 추가할 필요가 없습니다. [공용 도구별 최소 버전과 출처](docs/store-tools.ko.md) · [MGU Store 브랜치 설치 형식](https://github.com/robertnisipeanu/mgu-store/blob/main/docs/PUBLISHING.md#3-repo-tree)
 
 RideTube와 MyTube는 차량 미디어 자원과 영상 공유 메모리 경로를 함께 사용합니다. 두 앱의 재생 서비스는 한 번에 하나씩 사용하고, 첫 실차 확인은 주차 상태에서 진행해 주세요.
 
@@ -40,10 +40,10 @@ RideTube와 MyTube는 차량 미디어 자원과 영상 공유 메모리 경로�
 | MGU Store 항목 | 설치 ID | 압축 패키지 |
 | --- | --- | ---: |
 | 마이튜브 | `driveview` | 약 3.70 MB |
-| 마이튜브 재생 서비스 | `driveview-d` | 약 5.71 MB |
-| 합계 | | 약 9.41 MB |
+| 마이튜브 재생 서비스 | `driveview-d` | 약 5.68 MB |
+| 합계 | | 약 9.38 MB |
 
-위 값은 MGU Store의 패키지 생성 코드로 확인한 압축 크기입니다. 앱은 시험용 SDK로 빌드했으므로 차량 SDK에 따라 크기가 달라질 수 있습니다. 공용 도구를 처음 설치해야 하는 차량에서는 해당 도구의 다운로드가 추가됩니다. 재생 서비스의 yt-dlp는 Python 3.12용으로 사전 컴파일했으며, 중복 소스 파일을 줄여 설치 크기를 낮췄습니다.
+위 값은 MGU Store의 패키지 생성 코드로 확인한 압축 크기입니다. 앱은 시험용 SDK로 빌드했으므로 차량 SDK에 따라 크기가 달라질 수 있습니다. 공용 도구를 처음 설치해야 하는 차량에서는 해당 도구의 다운로드가 추가됩니다. 0.1.4부터 Node.js 22(압축 약 49 MB)는 받지 않습니다. 재생 서비스의 yt-dlp는 Python 3.12용으로 사전 컴파일했으며, 중복 소스 파일을 줄여 설치 크기를 낮췄습니다.
 
 ## 테더링에서 재생이 시작되는 과정
 
@@ -61,8 +61,19 @@ RideTube와 MyTube는 차량 미디어 자원과 영상 공유 메모리 경로�
 
 60fps 영상은 첫 영상 구간이 커서 개선 폭이 작았습니다(8 Mbps에서 5.8초 → 5.6초). 위 값은 NAS에서 실제 YouTube 영상 2개로 측정한 재생 서비스의 준비 시간(스트림 조회부터 초기 오디오와 영상 6초 확보까지)입니다. 0.1.2에서는 시청 기록 확인(로그인 시 최대 2.5초)이 이 시간과 겹쳐 진행됩니다. 차량 CPU, 오디오 연결과 디코더 시작 시간은 포함되지 않았으며, 실차 측정은 아직 하지 않았습니다.
 
+## Node.js 22를 쓰지 않는 구성
+
+0.1.4부터 재생 서비스가 별도 Node.js 22(`jap-node22`)를 요구하지 않습니다. 앱 화면과 재생 서비스는 원래부터 iDrive 7 펌웨어에 내장된 Node 8에서 실행됐고, Node.js 22는 아래 두 곳에만 쓰였습니다.
+
+| 용도 | 0.1.3까지 | 0.1.4부터 |
+| --- | --- | --- |
+| 썸네일 JPEG를 화면용 픽셀로 변환 | 썸네일마다 Node.js 22 프로세스 실행 | 차량 내장 Node 8로 같은 코드 실행. NAS 측정에서 프로세스당 최대 메모리 약 70 MB → 약 41 MB |
+| yt-dlp의 YouTube 서명 해독(예비 조회) | 기본 조회(visionos)가 실패할 때 Node.js 22 실행 | JS 런타임 없이 조회. 시험 영상 6개에서 같은 형식을 얻었고, 예비 조회는 3.8~4.0초 → 1.6~1.8초 |
+
+2026-12-02 NAS에서 일반 영상, 뮤직비디오, 4K 영상, 2005년 초기 영상을 포함한 시험 영상 6개를 조회했습니다. 6개 모두 Node.js를 연결했을 때와 형식 수와 화질 목록이 같았고, 받은 주소로 영상·오디오 첫 2 MB가 속도 제한 없이 내려왔습니다. 연령 제한 영상, 다시보기가 없는 라이브처럼 Node.js 22가 있어도 재생되지 않던 영상은 그대로 재생되지 않습니다. YouTube가 앞으로 JS 해독이 필요한 방식으로 바꾸면 yt-dlp 자동 업데이트로 대응하며, 그래도 안 되면 이 구성을 다시 검토해야 합니다.
+
 ## 디코더와 소스
 
 영상 스트림은 프레임으로 풀어야 합니다. 약 104 KB의 C++ 실행 파일이 차량 펌웨어의 Intel Media SDK와 VA-API를 호출하며, `mgu-render`가 프레임을 표시합니다. 소리와 영상의 시간 기준은 BMW 미디어 플레이어가 제공합니다. 별도 범용 코덱팩은 필요하지 않습니다.
 
-이 앱은 [JustAnotherPU/RideTube](https://github.com/JustAnotherPU/ridetube)를 기반으로 만든 비공식 프로젝트입니다. 앱 화면은 JavaScript, 재생 서비스는 Node.js와 Python 도구를 사용합니다. [소스 검토 기록](docs/source-review.ko.md) · [라이선스](LICENSE) · [서드파티 라이선스](THIRD_PARTY_LICENSES)
+이 앱은 [JustAnotherPU/RideTube](https://github.com/JustAnotherPU/ridetube)를 기반으로 만든 비공식 프로젝트입니다. 앱 화면과 재생 서비스는 차량 내장 Node에서 실행되는 JavaScript, 스트림 수신은 Python 도구를 사용합니다. [소스 검토 기록](docs/source-review.ko.md) · [라이선스](LICENSE) · [서드파티 라이선스](THIRD_PARTY_LICENSES)

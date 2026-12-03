@@ -1395,8 +1395,8 @@ async function main() {
         assert.ok(d.ytdlpNext <= Date.now() + 700, 'again in ytdlpRetryMs');
         assert.ok(logs.some((l) => l === 'yt-dlp update: yt-dlp releases: offline'), logs.slice(-3).join(' | '));
         Object.assign(d.opts, { leaseFile: '/nonexistent/lease.json' }); d.ytdlpNext = Infinity;
-        fs.rmSync(path.join(ytc, 'pyz'), { recursive: true, force: true }); fs.unlinkSync(path.join(stateDir, 'ytdlp.json')); d.ytdlpOn = undefined;
-        ['UPDATEDPYZ1', 'UPDATEFAIL1', 'UPDATEGONE1'].forEach((id) => fs.rmSync(path.join(cache, id), { recursive: true, force: true }));
+        rmrf(path.join(ytc, 'pyz')); fs.unlinkSync(path.join(stateDir, 'ytdlp.json')); d.ytdlpOn = undefined;
+        ['UPDATEDPYZ1', 'UPDATEFAIL1', 'UPDATEGONE1'].forEach((id) => rmrf(path.join(cache, id)));
         fs.writeFileSync(ctl, '');
     });
 
@@ -2799,7 +2799,7 @@ async function main() {
             await c.waitFor((x) => x.ev === 'state' && x.state === 'idle');
         } finally {
             d.opts.resume = was; d.opts.spare = false; d.keepWarm(); yt.slow = null; signOut(); delete d.positions()[id];
-            fs.rmSync(path.join(cache, id), { recursive: true, force: true });
+            rmrf(path.join(cache, id));   // (Node 8: no rmSync)
         }
     });
 
@@ -4268,9 +4268,8 @@ async function main() {
         const hdir = path.join(tmp, 'health'), hcache = path.join(hdir, 'cache'), hctl = path.join(hdir, 'check.ctl');
         [hdir, hcache].forEach((x) => fs.mkdirSync(x));
         const sh = (name, body) => { const f = path.join(hdir, name); fs.writeFileSync(f, '#!/bin/sh\n' + body + '\n', { mode: 0o755 }); return f; };
-        // mgu-python: --version, else the fake check (node); jap-node22: --version only
+        // mgu-python: --version, else the fake check (node). No jap-node22 since MyTube 0.1.4 (thumb.js: the car's Node)
         const py = sh('python3', 'if [ "$1" = --version ]; then echo "Python 3.12.7"; exit 0; fi\nexec "' + process.execPath + '" "$@"');
-        const node22 = sh('node22', 'echo v22.23.4');
         const lease = path.join(hdir, 'lease.json');
         fs.writeFileSync(lease, JSON.stringify({ dns: ['192.168.77.1', '8.8.8.8'], ip: '192.168.77.20' }));
         const kdir = path.join(hcache, 'KnownVid001');
@@ -4279,7 +4278,7 @@ async function main() {
         const hd = (o) => {
             const x = new Daemon(Object.assign({ someip: someip, srcGen: srcGen, cacheDir: hcache, logDir: hdir, stateDir: path.join(hdir, 'state'), etcDir: hdir,
                 accountFile: path.join(hdir, 'account.json'), noSetuid: true, leaseFile: lease, sock: path.join(hdir, 'none.sock'),
-                fetcher: [py, path.join(__dirname, 'fake_health.js'), hctl], thumbCmd: [node22, 'thumb.js'], log: () => {} }, o || {}));
+                fetcher: [py, path.join(__dirname, 'fake_health.js'), hctl], thumbCmd: [process.execPath, 'thumb.js'], log: () => {} }, o || {}));
             x.fetchUid = me;
             x.clockSaid = null;   // as after the app's hello
             x.audio.cc = { isAvailable: async () => true };
@@ -4303,7 +4302,6 @@ async function main() {
             assert.deepStrictEqual(H.KEYS.filter((n) => !k[n].ok), ['socket'], 'all well but the socket (no lock info yet): ' + JSON.stringify(rows));
             assert.strictEqual(k.service.text, 'driveview-d ' + VERSION);
             assert.strictEqual(k.node.text, 'Node ' + process.version + ' runs the service');
-            assert.strictEqual(k.node22.text, 'jap-node22 v22.23.4');
             assert.strictEqual(k.python.text, 'mgu-python: Python 3.12.7');
             assert.strictEqual(k.ytdlp.text, 'yt-dlp 2026.10.26 (bundled)');
             assert.strictEqual(k.uid.text, 'internet uid ' + me);
@@ -4359,18 +4357,18 @@ async function main() {
             assert.deepStrictEqual([k.lease.ok, k.lease.text], [false, 'no uplink lease: the uplink is down or not installed']);
             assert.deepStrictEqual([k.dns.ok, k.dns.text], [false, 'DNS for youtube.com: name not resolved']);
             assert.deepStrictEqual([k.tls.ok, k.tls.text], [false, 'no TLS to youtube.com: skipped: no DNS']);
-            assert.ok(k.ytdlp.ok && k.service.ok && k.audio.ok && k.node22.ok);
+            assert.ok(k.ytdlp.ok && k.service.ok && k.audio.ok && k.node.ok);
         });
 
-        await t('health: no internet uid -> uid and the three fetcher keys say so; nothing missing (python, node22) never throws', async () => {
-            const x = hd({ noSetuid: false, mainapps: [], fetcher: [path.join(hdir, 'no-python'), 'ytfetch.py'], thumbCmd: [path.join(hdir, 'no-node22')] });
+        await t('health: no internet uid -> uid and the three fetcher keys say so; nothing missing (python) never throws; no node22 key (MyTube 0.1.4)', async () => {
+            const x = hd({ noSetuid: false, mainapps: [], fetcher: [path.join(hdir, 'no-python'), 'ytfetch.py'] });
             x.fetchUid = null;
             x.audio.cc = null;
             const evs = await health(x), k = byKey(evs);
             assert.strictEqual(evs.filter((e) => e.key).length, H.KEYS.length);
             assert.deepStrictEqual([k.uid.ok, k.uid.text], [false, 'no internet uid on the car (see the log)']);
             ['ytdlp', 'dns', 'tls'].forEach((n) => assert.deepStrictEqual([k[n].ok, k[n].text], [false, 'not checked: no internet uid on the car (see the log)'], n));
-            assert.deepStrictEqual([k.python.text, k.node22.text, k.audio.text], ['mgu-python not installed', 'jap-node22 not installed', 'BMW audio service not connected yet']);
+            assert.deepStrictEqual([k.python.text, k.audio.text, 'node22' in k], ['mgu-python not installed', 'BMW audio service not connected yet', false]);
             x.opts.noSetuid = true; x.fetchUid = me;   // a spawn that fails (ENOENT) rather than throws
             assert.strictEqual(byKey(await health(x)).dns.text, 'not checked: mgu-python is not installed');
         });
@@ -4385,7 +4383,7 @@ async function main() {
             assert.deepStrictEqual([k.ytdlp.ok, k.ytdlp.text], [true, 'yt-dlp 2026.10.26 (bundled)'], 'what it said before it hung is kept');
             assert.deepStrictEqual([k.dns.ok, k.dns.text, k.tls.text], [false, 'not checked: no answer in 0.7 s', 'not checked: no answer in 0.7 s']);
             assert.deepStrictEqual([k.audio.ok, k.audio.text], [false, 'BMW audio service: no answer in 0.7 s']);
-            assert.ok(k.service.ok && k.node22.ok && k.python.ok && k.lease.ok && k.free.ok, 'the local keys answered');
+            assert.ok(k.service.ok && k.node.ok && k.python.ok && k.lease.ok && k.free.ok, 'the local keys answered');
             const pid = JSON.parse(fs.readFileSync(hctl + '.log', 'utf8')).pid;
             await waitUntil(() => { try { process.kill(pid, 0); return false; } catch (e) { return true; } }, 2000);
         });
@@ -4423,7 +4421,7 @@ async function main() {
             assert.ok(at > 0, 'a health block');
             assert.deepStrictEqual(ls.slice(at + 1).map((l) => l.split(' ')[1]), H.KEYS, 'each key, in order, last in the log');
             assert.ok(ls[at + 1] === 'health service ok driveview-d ' + VERSION, ls[at + 1]);
-            assert.strictEqual(ls[at + 8], 'health dns FAIL DNS for youtube.com: failed');
+            assert.strictEqual(ls[at + 1 + H.KEYS.indexOf('dns')], 'health dns FAIL DNS for youtube.com: failed');
             NO.forEach((s) => assert.ok(body.log.indexOf(s) < 0, s + ' in the report'));
             const b = x.report('0.4.0', [{ key: 'tls', ok: false, text: 'via 81.82.83.84 to KnownVid001' }]);
             assert.ok(/--- health\nhealth tls FAIL via \[ip\] to v#[0-9a-f]{4}$/.test(b.log), b.log.slice(-80));

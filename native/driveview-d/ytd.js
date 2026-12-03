@@ -26,7 +26,7 @@ const MEDIA_FILES = ['audio.m4a', 'index.bin', 'video.h264'];
 const VIDEO_DIR_MODE = 0o711;
 // thumb.rgba length -> [w, h]: 160x90 in caches from older proxies, 320x180 since 0.1.6
 const THUMB_SIZES = { 57600: [160, 90], 230400: [320, 180] };
-const VERSION = '0.1.2';   // component.json's (test_ytd.js checks): sent with a log report
+const VERSION = '0.1.3';   // component.json's (test_ytd.js checks): sent with a log report
 // the day this build was released (UTC), bumped with VERSION at each release (tools/release.py refuses one in the
 // future). A head unit clock before it is provably wrong: only then does TLS skip the certificate dates (certTime)
 const BUILT = '2026-12-02';
@@ -70,7 +70,7 @@ function defaults() {
         mainapps: MAINAPPS,
         fetchCmd: [process.execPath, '--max-http-header-size=65536', __filename, '--fetch'],
         fetcher: ['/var/opt/mgu-python/current/bin/python3', '-I', path.join(here, 'ytfetch.py')],
-        thumbCmd: ['/var/opt/jap-node22/current/bin/node', path.join(here, 'thumb.js')],
+        thumbCmd: [process.execPath, path.join(here, 'thumb.js')],   // the car's own Node 8 (/usr/bin/node): no jap-node22
         startVideoMs: 6000,  // video fetched ahead before playback starts (later the buffering pause covers a slow link)
         fetchRetryMs: [3000, 8000], // a fetch failing before playback (the network): tried again after these waits
         h264Only: env.MGU_YT_H264 === '1', // internal escape hatch: never VP9 (ytfetch.py --avc1)
@@ -2990,7 +2990,7 @@ Daemon.prototype.thumbData = async function (id) {
     const read = (f) => readFetchFile(f, (n) => !!THUMB_SIZES[n]);   // the video folder's is the fetch uid's
     let data = read(path.join(this.opts.cacheDir, id, 'thumb.rgba')) || read(tf);
     if (data) return data;
-    // at most 3 helpers at once: each is a Node 22 process, and a page asks for 20 thumbs
+    // at most 3 helpers at once: each is a Node process (the car's Node 8), and a page asks for 20 thumbs
     const i = this.thumbN++ % this.thumbQ.length;
     const p = this.thumbQ[i].then(() => this.thumbFetch([id], 230400));
     this.thumbQ[i] = p.catch(() => {});

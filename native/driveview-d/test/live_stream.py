@@ -6,7 +6,7 @@ same video, compared: the same index, the same bytes past the punched part, zero
 
     python3 -I test/live_stream.py $PWD/ytfetch.py $PWD/build/ytdlp.pyz [--speed 4] [--ahead 20000] [--behind 8000] [--avc1]
 
-Needs the network, Node.js, /dev/shm (a tmpfs) and the yt-dlp zipapp (absolute paths: ytfetch runs in /).
+Needs the network, /dev/shm (a tmpfs) and the yt-dlp zipapp (absolute paths: ytfetch runs in /).
 It ends with LIVE STREAM CHECK: PASS or FAIL.
 """
 import argparse, json, os, shutil, struct, subprocess, sys, threading, time
@@ -26,7 +26,7 @@ def du(d):
 
 def fetch(ytfetch, pyz, out, cache, lease, extra, on_event=None, stdin=None):
     p = subprocess.Popen([sys.executable, '-I', ytfetch, 'fetch', ID, out, '--cache-dir', cache, '--pyz', pyz,
-                          '--node', shutil.which('node'), '--lease', lease] + extra,
+                          '--lease', lease] + extra,   # as on the car: no JS runtime (MyTube 0.1.4)
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd='/')
     errs = []
     threading.Thread(target=lambda: errs.extend(p.stderr), daemon=True).start()

@@ -5,7 +5,7 @@
 | 부분 | 언어와 실행 위치 | MyTube의 수정 위치 |
 | --- | --- | --- |
 | 차량 화면, iDrive 컨트롤러·터치, 재생 UI | JavaScript, iDrive 7 내장 Node.js 8 | [앱 화면](../apps/driveview/main.js), [재생 상태](../apps/driveview/yt.js) |
-| 재생 관리, BMW 미디어 플레이어 연결, 피드·검색·계정 | JavaScript, 차량의 별도 Node.js 22 서비스 | [재생 서비스](../native/driveview-d/ytd.js) |
+| 재생 관리, BMW 미디어 플레이어 연결, 피드·검색·계정·썸네일 | JavaScript, iDrive 7 내장 Node.js 8 (MyTube 0.1.4부터 별도 Node.js 22 없음) | [재생 서비스](../native/driveview-d/ytd.js) |
 | YouTube 스트림 조회, 오디오·영상 수신, 버퍼 | Python, 차량의 `mgu-python`과 yt-dlp | [스트림 수신기](../native/driveview-d/ytfetch.py) |
 | H.264·VP9 디코딩, 렌더러에 프레임 전달 | C++ 네이티브 프로그램 | [영상 디코더](../native/ytdec/) |
 | 설치 파일과 차량 UI 리소스 생성 | Python 중심 빌드, JSON 앱·서비스 설정 | [빌드 스크립트](../kit/tools/build.py), [Store 등록 파일](../mgu-repo.json) |

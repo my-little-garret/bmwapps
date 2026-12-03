@@ -1044,7 +1044,7 @@ class Online(unittest.TestCase, Pipeline):
                 json.dump({'dns': ['1.1.1.1']}, f)
             vid = ytfetch.DEFAULT_CHECK_ID
             p = subprocess.run([sys.executable, '-I', os.path.join(ROOT, 'ytfetch.py'), 'fetch', vid, out,
-                                '--cache-dir', cache, '--pyz', PYZ, '--node', NODE, '--lease', lease, '--avc1'],
+                                '--cache-dir', cache, '--pyz', PYZ, '--lease', lease, '--avc1'],
                                capture_output=True, text=True, env={}, cwd='/', timeout=600)
             evs = [json.loads(x) for x in p.stdout.splitlines()]
             self.assertEqual((p.returncode, evs[-1]), (0, {'ev': 'done'}), p.stdout[-2000:] + p.stderr[-2000:])
@@ -1063,7 +1063,7 @@ class Online(unittest.TestCase, Pipeline):
             ytfetch.validate(os.path.join(out, 'index.bin'), os.path.join(out, 'video.h264'))
             ref = os.path.join(tmp, 'ref')
             for name, fmt in (('a', ytfetch.AUDIO_FMT), ('v', ytfetch.video_fmt(720, False))):
-                subprocess.run([sys.executable, PYZ, '-q', '--no-warnings', '--js-runtimes', f'node:{NODE}',
+                subprocess.run([sys.executable, PYZ, '-q', '--no-warnings', *(['--js-runtimes', f'node:{NODE}'] if NODE else []),
                                 '--no-remote-components', '--fixup', 'never', '-f', fmt,
                                 '-o', os.path.join(ref, name + '.%(ext)s'), '--', vid], check=True, timeout=600)
             src = {n[0]: os.path.join(ref, n) for n in os.listdir(ref)}
@@ -1088,12 +1088,12 @@ class Online(unittest.TestCase, Pipeline):
                 json.dump({'dns': ['1.1.1.1']}, f)
             vid = ytfetch.DEFAULT_CHECK_ID
             p = subprocess.run([sys.executable, '-I', os.path.join(ROOT, 'ytfetch.py'), 'fetch', vid, out,
-                                '--cache-dir', cache, '--pyz', PYZ, '--node', NODE, '--lease', lease],
+                                '--cache-dir', cache, '--pyz', PYZ, '--lease', lease],
                                capture_output=True, text=True, env={}, cwd='/', timeout=600)
             evs = [json.loads(x) for x in p.stdout.splitlines()]
             self.assertEqual((p.returncode, evs[-1]), (0, {'ev': 'done'}), p.stdout[-2000:] + p.stderr[-2000:])
             ref = os.path.join(tmp, 'ref.webm')
-            subprocess.run([sys.executable, PYZ, '-q', '--no-warnings', '--js-runtimes', f'node:{NODE}', '--no-remote-components',
+            subprocess.run([sys.executable, PYZ, '-q', '--no-warnings', *(['--js-runtimes', f'node:{NODE}'] if NODE else []), '--no-remote-components',
                             '--fixup', 'never', '--extractor-args', 'youtube:player_client=visionos',
                             '-f', ytfetch.video_fmt(720), '-o', ref, '--', vid], check=True, timeout=600)
             hdr = self.check_vp9(ref, out, tmp)
@@ -1172,6 +1172,10 @@ class Redirect(unittest.TestCase):
 
         yd = type('M', (), {'YoutubeDL': YDL})
         a = type('A', (), {'cache_dir': '/tmp', 'node': 'node'})
+        # the car has no JS runtime (no jap-node22 since MyTube 0.1.4): yt-dlp gets none unless --node names one
+        self.assertEqual(ytfetch.ydl_params(type('A', (), {'cache_dir': '/tmp', 'node': None}), None)['js_runtimes'], {})
+        self.assertEqual(ytfetch.ydl_params(a, None)['js_runtimes'], {'node': {'path': 'node'}})
+        self.assertIsNone(ytfetch.main.__globals__['NODE'])
         info = ytfetch.extract(yd, a, 'https://www.youtube.com/watch?v=d1QurfIzO2E')
         self.assertEqual(info['id'], 's6NUEu1x64I')
         self.assertTrue(ytfetch.usable(info))

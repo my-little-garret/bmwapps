@@ -12,7 +12,7 @@ const cp = require('child_process');
 const readline = require('readline');
 
 // the keys, in the order a report lists them (the app's page keys its rows by name)
-const KEYS = ['service', 'node', 'node22', 'python', 'ytdlp', 'uid', 'lease', 'dns', 'tls', 'free', 'audio', 'socket'];
+const KEYS = ['service', 'node', 'python', 'ytdlp', 'uid', 'lease', 'dns', 'tls', 'free', 'audio', 'socket'];
 const FLOOR = 256 << 20;    // ytfetch.py's MIN_FREE: a fetch stops when less is left on the cache's file system
 const BUDGET_MS = 8000;     // the whole run (opts.healthMs overrides it); a local probe gets 3 s of it at most
 const TEXT_MAX = 120;
@@ -95,13 +95,8 @@ function probes(d, version, ms, budget) {
     return [
         [['service', 'node'], function (put) {
             put('service', true, 'driveview-d ' + version);
+            // the car's own Node runs the service and the thumbnails (thumb.js): no jap-node22 since MyTube 0.1.4
             put('node', Number(process.versions.node.split('.')[0]) >= 8, 'Node ' + process.version + ' runs the service');
-        }],
-        [['node22'], function (put) {
-            return first(o.thumbCmd[0], ['--version'], ms).then(function (ls) {
-                const v = /^v(\d+)\.\d+\.\d+$/.exec(ls[0]);
-                put('node22', !!v && Number(v[1]) >= 22, v ? 'jap-node22 ' + ls[0] : 'jap-node22 answers no version');
-            }, function (e) { put('node22', false, 'jap-node22 ' + e.message); });
         }],
         [['python'], function (put) {
             return first(o.fetcher[0], ['--version'], ms).then(function (ls) { put('python', true, 'mgu-python: ' + clean(ls[0]).slice(0, 40)); },

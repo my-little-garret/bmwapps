@@ -34,7 +34,7 @@ const id = args[args.length - 2];
 let dir = args[args.length - 1];
 if (args[0] === 'extract') {
     fs.writeFileSync(ctl + '.extract', JSON.stringify({ argv: args, served: served }));
-    setTimeout(() => { fs.mkdirSync(path.dirname(dir), { recursive: true }); fs.writeFileSync(dir, JSON.stringify({ id: id })); say({ ev: 'info', id: id }); }, 150);
+    setTimeout(() => { try { fs.mkdirSync(path.dirname(dir)); } catch (e) { if (e.code !== 'EEXIST') throw e; } fs.writeFileSync(dir, JSON.stringify({ id: id })); say({ ev: 'info', id: id }); }, 150);
     return;
 }
 const mode = () => { try { return fs.readFileSync(ctl, 'utf8').trim(); } catch (e) { return ''; } };
@@ -84,7 +84,7 @@ function update(args) {
     const root = path.join(args[args.indexOf('--cache-dir') + 1], 'pyz');
     if (what.indexOf('new:') === 0) {
         const v = what.slice(4), pyz = path.join(root, v, 'ytdlp.pyz');
-        fs.mkdirSync(path.dirname(pyz), { recursive: true });
+        [root, path.dirname(pyz)].forEach((x) => { try { fs.mkdirSync(x); } catch (e) { if (e.code !== 'EEXIST') throw e; } });   // (Node 8: no {recursive})
         fs.writeFileSync(pyz, 'zip');
         fs.writeFileSync(path.join(root, 'current.json'), JSON.stringify({ version: v, pyz: pyz, sha256: '00' }));
         return say({ ev: 'ytdlp', state: 'updated', version: v, bundled: '2026.10.26' });

@@ -1,7 +1,7 @@
 'use strict';
 // The proxy the MGU Store's updater downloads through (its `proxy` line in updater.local.conf, set in the Store's
-// Settings or on its phone page) carries MyTube's traffic too. Node 8 (the daemon, its --fetch child) and Node 22
-// (thumb.js).
+// Settings or on its phone page) carries MyTube's traffic too. Node 8 (the daemon, its --fetch child, thumb.js) and newer Node
+// (tests).
 // - readSetting: the root daemon reads the line; absent or empty = direct, anything wrong = an error, never direct.
 // - parse: the Store's own rules (mgu-store native/mgu-updater/js/tunnel.js, Robert Nisipeanu, GPL-3.0), so a setting
 //   the Store takes is one MyTube takes, with the same defaults.

@@ -2,6 +2,7 @@
 """driveview-d on-car fetcher: yt-dlp (from ytdlp.pyz) + streaming fMP4 -> Annex-B and WebM -> VP9 frames, MGYI demuxers.
 
   ytfetch.py fetch <id> <dir> --cache-dir <d> [--height 720] [--avc1] [--node P] [--lease P] [--pyz P]
+  (--node: a JS runtime for yt-dlp's challenge solver; none by default: MyTube needs no Node 22, see PLAYER_CLIENTS)
   ytfetch.py extract <id> <info.json> --cache-dir <d> [...]
   ytfetch.py serve --cache-dir <d> [...]
   ytfetch.py check [<id>] --cache-dir <d> [--avc1] [--uid N] [--node P] [--lease P] [--pyz P] [--json]
@@ -44,7 +45,10 @@ HDR = struct.Struct('<4sHHHHHxxI4s8x')  # 32 bytes, record count at offset 16, c
 VP9 = b'VP9 '                            # index.bin codec (ytdec: MFX_CODEC_VP9); H.264 leaves it zero
 REC = struct.Struct('<IQIB')            # 17 bytes: pts_ms, pos, size, key
 CA = '/var/opt/mgu-python/current/ssl/cacert.pem'
-NODE = '/var/opt/jap-node22/current/bin/node'
+# No JS runtime on the car (MyTube 0.1.4: no jap-node22). visionos (PLAYER_CLIENTS) needs no JS solve, and without a
+# runtime yt-dlp's default clients still give full-speed https formats (2026-12-02: 6 videos, the same formats as with
+# Node 22+, full-speed downloads; the fallback 1.6-1.8 s instead of 3.8-4.0 s). --node P (tests, a car that has one) hands yt-dlp that runtime.
+NODE = None
 LEASE = '/run/mgu-uplink/lease.json'
 DEFAULT_CHECK_ID = 'dQw4w9WgXcQ'  # 3:33, avc1 720p 25 fps, AAC-LC 140: public and long-lived
 # the video's own language first where it has several tracks (no AI dub / translation): yt-dlp notes it "original"
@@ -1635,7 +1639,7 @@ def ydl_params(a, fmt, hook=None):
             'no_warnings': True, 'noplaylist': True, 'fixup': 'never', 'concurrent_fragment_downloads': 4,
             # the API's default is no retry: one 20 s stall (googlevideo pacing) ended the video; a retry resumes it
             'retries': 10, 'socket_timeout': 30,
-            'js_runtimes': {'node': {'path': a.node}}, 'remote_components': [],
+            'js_runtimes': {'node': {'path': a.node}} if getattr(a, 'node', None) else {}, 'remote_components': [],
             'progress_hooks': [hook] if hook else []} | ydl_proxy()
 
 
@@ -2143,12 +2147,13 @@ def check(a):
             line('tls robots.txt', r.status == 200, t, f'HTTP {r.status} {len(r.read())} B')
     except Exception as e:  # noqa: BLE001
         line('tls robots.txt', False, t, e)
-    t = time.monotonic()
-    try:
-        v = subprocess.run([a.node, '--version'], capture_output=True, text=True, timeout=10).stdout.strip()
-        line('node', v.startswith('v') and int(v[1:].split('.')[0]) >= 22, t, f'{a.node} {v} (yt-dlp needs >= 22)')
-    except (OSError, subprocess.SubprocessError) as e:
-        line('node', False, t, e)
+    if a.node:   # only when one was given: the car runs yt-dlp with no JS runtime (NODE)
+        t = time.monotonic()
+        try:
+            v = subprocess.run([a.node, '--version'], capture_output=True, text=True, timeout=10).stdout.strip()
+            line('node', v.startswith('v') and int(v[1:].split('.')[0]) >= 22, t, f'{a.node} {v} (yt-dlp needs >= 22)')
+        except (OSError, subprocess.SubprocessError) as e:
+            line('node', False, t, e)
     cache = os.path.join(work, 'ytdlp-cache')
     shutil.rmtree(cache, ignore_errors=True)
     a.cache_dir = cache
@@ -2164,7 +2169,7 @@ def check(a):
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out)
     cmd = [sys.executable, '-I', os.path.abspath(__file__), 'fetch', vid, out, '--cache-dir', cache,
-           '--height', str(a.height), '--node', a.node, '--lease', a.lease] + (['--pyz', a.pyz] if a.pyz else []) + \
+           '--height', str(a.height), '--lease', a.lease] + (['--node', a.node] if a.node else []) + (['--pyz', a.pyz] if a.pyz else []) + \
         ([] if cert_time else ['--no-cert-time']) + (['--avc1'] if a.avc1 else [])
     t = time.monotonic()
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, env=proxy_child_env(), cwd='/')

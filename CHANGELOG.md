@@ -1,3 +1,13 @@
+# MyTube 0.1.4 · 재생 서비스 0.1.3
+
+차량에 별도 Node.js 22(`jap-node22`)를 설치하지 않아도 됩니다. 0.1.3 설치 시 Store에 표시되던 `needs jap-node22 22.23.4 or newer, which no source has` 오류를 해결했습니다.
+
+- 썸네일·댓글 프로필 이미지 변환(`thumb.js`)을 차량 펌웨어에 내장된 Node 8에서 실행합니다. 재생 서비스가 원래 사용하던 런타임입니다. NAS 측정에서 변환 프로세스 1개의 최대 메모리가 약 70 MB(최신 Node)에서 약 41 MB(Node 8)로 줄었습니다.
+- yt-dlp를 JS 런타임 없이 실행합니다. 기본 조회(visionos)는 원래 JS 해독이 필요 없고, 예비 조회도 시험 영상 6개에서 Node.js를 쓸 때와 같은 형식을 얻었습니다. 예비 조회 시간은 3.8~4.0초에서 1.6~1.8초로 줄었습니다.
+- 재생 서비스의 `requires`에서 `jap-node22`를 뺐습니다. 상태 확인의 `node22` 항목과 Node.js 22 설치 안내도 없앴습니다.
+- 설치 검사(`check.sh`)는 차량 내장 Node(`/usr/bin/node`)로 JPEG 디코더를 불러옵니다.
+- Node 8 문법 검사 대상에 `thumb.js`와 JPEG 디코더를 넣었습니다. 일부 테스트가 Node 8에 없는 함수(`fs.rmSync`, `assert.match`, `mkdirSync` 재귀 옵션)를 써서 실패하던 문제도 고쳤습니다.
+
 # MyTube 0.1.3 · 재생 서비스 0.1.2
 
 영상을 누른 뒤 재생이 시작되기까지의 대기 시간을 줄였습니다.
