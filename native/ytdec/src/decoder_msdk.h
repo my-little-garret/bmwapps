@@ -95,7 +95,8 @@ public:
      * fill out_w x out_h; otherwise fit it inside, black bars around.
      * no_upscale: frames are the picture alone (no bars), at most the
      * source's resolution, so their size follows the stream (fit.h). */
-    bool init(const char *dev, uint32_t out_w, uint32_t out_h, bool fill, bool no_upscale, std::string *err);
+    bool init(const char *dev, uint32_t out_w, uint32_t out_h, bool fill, bool no_upscale, std::string *err,
+              bool auto_crop = true);
 
     /* Feeds Annex-B bytes, split anywhere; cb gets each decoded frame.
      * end_of_au: the bytes end exactly at the end of an access unit (one

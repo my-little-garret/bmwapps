@@ -166,6 +166,21 @@ async function main() {
     await d.start();
     let c = await client(d.opts.sock);
 
+    await t('split map uses one receiver and the latest toggle wins', async () => {
+        const jobs = [], callbacks = [];
+        d.opts.mapSystemctl = (file, args, opt, done) => { jobs.push(args); callbacks.push(done); };
+        const marker = path.join(stateDir, 'map-enabled');
+        d.setMapEnabled(false);
+        assert.deepStrictEqual(jobs, []);
+        d.setMapEnabled(true);
+        assert(fs.existsSync(marker));
+        d.setMapEnabled(false);
+        assert(!fs.existsSync(marker));
+        callbacks.shift()(null);
+        assert.deepStrictEqual(jobs, [['start', 'driveview-map.service'], ['stop', 'driveview-map.service']]);
+        callbacks.shift()(null);
+        delete d.opts.mapSystemctl;
+    });
     await t('leftover 1046 connection removed at start, others kept', async () => {
         assert.deepStrictEqual(called('disconnect').map((x) => x.a.mainConnectionID), [7]);
         assert.ok(conns.some((x) => x.mainConnectionID === 15));

@@ -164,6 +164,8 @@ as that uid. `check.sh` is the install `check`: yt-dlp (and `yt_dlp_ejs`) import
 
 The audio head is internal: `time.total` is the video's length, not the head's.
 
+The app includes `splitMap` (boolean) in `hello` on connection and when the setting changes. The daemon persists that preference and starts or stops `driveview-map.service`. Old clients may omit it.
+
 App → daemon (every `case` of `onLine` in `ytd.js`, no more, no fewer: `test_ytd.js` checks the two match):
 
 | cmd | |

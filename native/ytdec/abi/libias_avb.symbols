@@ -1,0 +1,4 @@
+# Receiver-only functions from the stock IAS AVB bridge, as used by waze-on-cluster.
+ias_avbbridge_create_receiver FUNC 0
+ias_avbbridge_register_H264_cb FUNC 0
+ias_avbbridge_destroy_receiver FUNC 0

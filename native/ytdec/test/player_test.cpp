@@ -291,6 +291,10 @@ void test_fit()
     assert(f.w == 1280 && f.h == 720);
     f = fit_frame(0, 0, 1280, 536, 1, 1, 1920, 720, false, true);
     assert(f.w == 1280 && f.h == 480 && f.src_y == 28 && f.src_h == 480);   /* 8:3, rows cropped */
+    /* Map directions at the edge of the real 1920x900 stream must survive scaling. */
+    f = fit_frame(0, 0, 1920, 900, 1, 1, 816, 360, false, false, false);
+    assert(f.src_x == 0 && f.src_y == 0 && f.src_w == 1920 && f.src_h == 900);
+    assert(f.pic_x == 24 && f.pic_w == 768 && f.pic_h == 360);
     /* the player's box when the layout is not full: 1576x432 */
     f = fit_frame(0, 0, 854, 480, 1, 1, 1576, 432, false, true);
     assert(f.w == 768 && f.h == 432);

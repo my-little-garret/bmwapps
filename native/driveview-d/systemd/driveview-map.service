@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=MyTube central display CarPlay map receiver
+PartOf=driveview-d.service
+After=local-fs.target ufipc_daemon.service avbstreamhandler.service
+RequiresMountsFor=/var/opt
+ConditionPathExists=/var/opt/driveview-d/state/map-enabled
+
+[Service]
+User=nobody
+SupplementaryGroups=video mgu_ufipc
+NoNewPrivileges=true
+ExecStart=/var/opt/driveview-d/current/mytube-map
+ExecStopPost=-/bin/rm -f /dev/shm/mgu-video-mytube-map
+Restart=on-failure
+RestartSec=12
+LimitCORE=1
+
+[Install]
+WantedBy=multi-user.target

@@ -35,6 +35,10 @@ RideTube itself is GPL-3.0-or-later (LICENSE). The parts below come from others.
    src/decoder_msdk.* modified 2026-11 by JustAnotherPU for RideTube (noted in each file), the rest unchanged;
    abi/libvsomeip3.so.3.symbols: MPL-2.0 (https://mozilla.org/MPL/2.0/). The notices are in the files.
 
+   The central-display mytube-map helper also includes map/avb_source.* and map/rtp_h264.*
+   from Robert Nisipeanu, GPL-3.0-or-later. avb_source.cpp uses a MyTube receiver name and stderr logging.
+   Source: https://github.com/robertnisipeanu/idrive-apps/tree/46c9ee3dbc1d8a7ee4936974482b212b2a8ed38b/native/waze-on-cluster/src
+
 3. native/ytdec/abi/include/mfx - Intel Media SDK API headers, compiled into ytdec, MIT (also in that folder):
 
     Copyright (c) 2007-2019 Intel Corporation

@@ -76,3 +76,17 @@ $(T)/ytdec: $(SRC) $(HDR) $(STUBS)
 
 clean:
 	rm -rf $(BUILD)
+
+# Central-display map, opt-in. Uses the car's projection stream and Intel decoder.
+MAP_SRC = map/map_receiver.cpp map/avb_source.cpp map/rtp_h264.cpp src/decoder_msdk.cpp src/nal_reader.cpp src/mgvf.cpp
+AVB = $(T)/stub/libias-media_transport-avb_ufipc_bridge.so.1
+target-in-docker: $(T)/mytube-map
+$(AVB): abi/libias_avb.symbols
+	mkdir -p $(@D)
+	$(PYTHON) tools/ramses_abi.py stub-source $< > $(@D)/avb_stub.c
+	$(CC) -shared -Wl,-soname,$(@F) -o $@ $(@D)/avb_stub.c
+
+$(T)/mytube-map: $(MAP_SRC) $(HDR) $(wildcard map/*.h) $(AVB) $(STUBS)
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -DNDEBUG -pthread -Wl,--dynamic-linker=/lib/ld-linux-x86-64.so.2 -o $@ $(MAP_SRC) $(AVB) $(STUBS) -ldl
+	$(PYTHON) tools/abi.py check $@ abi/libvsomeip3.so.3.symbols
+	$(PYTHON) tools/woc_abi.py check-imports $@ --prefix ias_ MFX va dl -- abi/libias_avb.symbols abi/libmfx.symbols abi/libva.symbols abi/libva-drm.symbols abi/libdl.symbols

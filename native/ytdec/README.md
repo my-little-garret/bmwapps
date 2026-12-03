@@ -16,6 +16,12 @@ decoder: display order (`DecodedOrder 0`) with per-access-unit timestamps,
 VPP fit/fill into the output size, NV12 handed out instead of an atlas, and
 MSDK GPU copy (`MFXInitEx`, `GPUCopy ON`) for the VPP output to system memory.
 
+The optional `build/target/mytube-map` receiver uses the same MSDK decoder and MGVF writer.
+It joins `media_transport.avb_streaming.15` read-only and publishes the whole map
+at 816×360 (no cropping) to `/dev/shm/mgu-video-mytube-map`. The central-display
+player opens this file independently of the movie. The receiver starts at boot
+only when screen split is enabled, so it can catch the first SPS and keyframe.
+
 ## Build
 
 ```sh

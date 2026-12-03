@@ -81,6 +81,7 @@ const { spell } = require('./speller');
 const W = 1600, H = 520;
 const BOX = { x: 12, y: 38, w: 1576, h: 432 };          // the video, in the page's visible part (y 38..520)
 const VID = 1, VPATH = process.env.MGU_YT_VIDEO || '/dev/shm/mgu-video-ridetube';     // matches the vendored decoder
+const MAP_ID = 2, MAP_PATH = process.env.MGU_YT_MAP || '/dev/shm/mgu-video-mytube-map';
 const POOL0 = 8, POOL = 56;                               // picture ids POOL0.. for the thumbs drawn (a pool, by video)
 let TOP = 38;                                            // the page shows from here down (the kit: y 38..520 + extra; fill: 12, inset())
 const RAIL0 = 116, TILE_X = 136;                         // the icon rail, x 12..116, and the first tile's left
@@ -140,7 +141,11 @@ mgu.run({
             return tag && have.indexOf(tag) >= 0 ? tag : BAKED;
         };
         setLanguage(pickLanguage());
-        const hello = () => Object.assign({ app: APP_VERSION }, helloLang(getLanguage(), ctx.hmiLanguage && ctx.hmiLanguage(),
+        const splitLayout = () => {
+            const side = settings.get('screen_split');
+            return side === 'map-left' || side === 'map-right' ? side : null;
+        };
+        const hello = () => Object.assign({ app: APP_VERSION, splitMap: !!splitLayout() }, helloLang(getLanguage(), ctx.hmiLanguage && ctx.hmiLanguage(),
             settings.get('language') === 'auto'));
         let helloSent = JSON.stringify(hello());
         const parked = Parked.watch(ctx, log, { strict: true });
@@ -316,8 +321,8 @@ mgu.run({
         function rect() {
             const pl = ctx.display && ctx.display.place, s = (pl && pl.scale) || 1;
             const even = (v, max) => Math.min(max, Math.max(16, Math.round(v / 2) * 2));
-            if (pl && pl.full) return even(pl.w, 2048) + 'x' + even(pl.h, 2048);
-            return even(BOX.w * s, 1920) + 'x' + even(BOX.h * s, 720);
+            if (pl && pl.full) return even(splitLayout() ? pl.w / 2 : pl.w, 2048) + 'x' + even(pl.h, 2048);
+            return even(BOX.w * s / (splitLayout() ? 2 : 1), 1920) + 'x' + even(BOX.h * s, 720);
         }
         // where op 19 draws: x, y, w, h fitted to the aspect of the rect the video was played with (ytdec keeps it for the
         // whole play, a layout change too). The service (0.5.6, noUpscale) sends the picture alone at the video's size, no
@@ -470,7 +475,7 @@ mgu.run({
         // bubble follow it; one seek where it lets go. seekBar: where the last frame drew the bar (overlay px, its
         // touch band, the overlay's scale); scrub: {ms, bar} while a finger holds it
         let seekBar = null, scrub = null;
-        const barMs = (b, sx) => Math.round(Math.max(0, Math.min(1, (sx / b.s - b.x0) / b.w)) * model.total);
+        const barMs = (b, sx) => Math.round(Math.max(0, Math.min(1, ((sx - b.origin) / b.s - b.x0) / b.w)) * model.total);
         // a double tap on the picture's left or right third: -10 s / +10 s, each further quick tap 10 s more (one seek
         // once they stop, as the knob). A single tap still shows or hides the controls, a tap on a control is the
         // control's. picArea: the video player's last frame {SW, s, ctls: the controls shown (overlay px)};
@@ -478,13 +483,13 @@ mgu.run({
         let picArea = null, taps = null, tapFx = null, tapHeld = false, downAt = null;
         const TAP_MS = 400;
         const live = () => model.state === 'playing' || model.state === 'paused';
-        const third = (a, x) => (x >= a.SW ? 0 : x < a.SW * 0.35 ? -1 : x > a.SW * 0.65 ? 1 : 0);   // (right of SW: the side pane)
+        const third = (a, x) => (x < 0 || x >= a.SW ? 0 : x < a.SW * 0.35 ? -1 : x > a.SW * 0.65 ? 1 : 0);   // (right of SW: the side pane)
         const onCtl = (ctls, x, y) => ctls.some((r) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h);
         function tapDown(sx, sy) {
             const a = picArea, now = Date.now();
             downAt = { sx, sy, t: now };
             if (!a || mode !== 'player' || !live() || !taps || now - taps.t > TAP_MS) return false;
-            const x = sx / a.s, y = sy / a.s, dir = third(a, x);
+            const x = (sx - a.origin) / a.s, y = sy / a.s, dir = third(a, x);
             // the first tap's side, near it, and not on a control that was there then (one it showed doesn't count)
             if (dir !== taps.dir || Math.abs(x - taps.x) > 240 || Math.abs(y - taps.y) > 240 || onCtl(taps.ctls, x, y)) return false;
             Object.assign(taps, { t: now, x, y, n: taps.n + 1 });
@@ -499,13 +504,13 @@ mgu.run({
             const a = picArea, d = downAt, now = Date.now();
             downAt = null; taps = null;
             if (!a || !d || mode !== 'player' || !live() || now - d.t > 300 || Math.abs(sx - d.sx) > 30 || Math.abs(sy - d.sy) > 30) return;
-            const x = sx / a.s, y = sy / a.s, dir = third(a, x);
+            const x = (sx - a.origin) / a.s, y = sy / a.s, dir = third(a, x);
             if (dir && !onCtl(a.ctls, x, y)) taps = { dir, t: now, x, y, n: 0, ctls: a.ctls };
         }
         if (ctx.onTouch) ctx.onTouch((phase, sx, sy) => {
             // a finger moved on the side pane's text: it scrolls (a line every PANE_LINE px); not moved, a tap as before
             const pb = paneBody;
-            if (phase === 1) paneDrag = pb && mode === 'player' && sx / pb.s >= pb.x0 && sy / pb.s >= pb.y0 && sy / pb.s < pb.y1 ? { sy, top: paneTop, moved: false } : null;
+            if (phase === 1) paneDrag = pb && mode === 'player' && (sx - pb.origin) / pb.s >= pb.x0 && (sx - pb.origin) / pb.s < pb.x1 && sy / pb.s >= pb.y0 && sy / pb.s < pb.y1 ? { sy, top: paneTop, moved: false } : null;
             else if (paneDrag) {
                 const g = paneDrag;
                 if (phase === 3) paneDrag = null;
@@ -514,7 +519,7 @@ mgu.run({
             }
             if (phase === 1) {
                 scrub = null; tapHeld = false;
-                const b = seekBar, x = b ? sx / b.s : 0, y = b ? sy / b.s : 0;
+                const b = seekBar, x = b ? (sx - b.origin) / b.s : 0, y = b ? sy / b.s : 0;
                 const onBar = b && mode === 'player' && model.total > 0 && live() && x >= b.x0 - 24 && x <= b.x0 + b.w + 24 && y >= b.y0 && y <= b.y1;
                 if (!onBar) return tapDown(sx, sy);
                 taps = null;
@@ -877,7 +882,7 @@ mgu.run({
         });
 
         /* ---------- video gate: on screen and parked; else off (sound plays on) ---------- */
-        let ino = null, videoShown = false;
+        let ino = null, videoShown = false, mapIno = null;
         const gpu = () => (ctx.display && ctx.display.gpu && ctx.display.gpu.native ? ctx.display.gpu : null);
         function sync() {
             const shown = ui.isVisible('VIEW') && (!ui.hasFocus || ui.hasFocus('VIEW'));
@@ -893,6 +898,20 @@ mgu.run({
                 if (!cur || cur !== ino) g.dropVideo(VID);
                 if (cur) g.video(VID, VPATH);
             }
+            let nextMap = null;
+            if (g && shown && mode === 'player' && splitLayout()) {
+                try {
+                    const st = fs.statSync(MAP_PATH);
+                    if (st.isFile() && st.size > 64) nextMap = st.ino;
+                } catch (e) { /* the phone has not sent a map yet */ }
+            }
+            if (mapIno !== nextMap) {
+                if (g && mapIno !== null) g.dropVideo(MAP_ID);
+                log.info('central display map: ' + (nextMap === null ? 'closed' : 'frame file ready'));
+                mapIno = nextMap;
+                dirty = true;
+            }
+            if (g && nextMap !== null) g.video(MAP_ID, MAP_PATH);
             ino = cur;
             const on = !!(cur && g);
             if (on !== videoShown) { videoShown = on; dirty = true; }
@@ -1051,7 +1070,7 @@ mgu.run({
             }
             cv.arc(x, y, 5, 13, 0, 360, c);
         }];
-        const FIRST = ['video_driving'];
+        const FIRST = ['video_driving', 'screen_split'];
         // Settings > QR log (0.1.6): the service's log, redacted, with the app's own lines, as QR codes for a phone's camera
         // (kit/qrlog.js; tools/qrlog_decode.py reads the photos). The app's own log alone where the service can't: not
         // running, older than 0.1.5, or no answer in QRLOG_MS (it runs the health check first: up to about 10 s)
@@ -1566,17 +1585,38 @@ mgu.run({
             btn(MID + 180, 'Cancel', 'risk:cancel', () => goBack(riskFrom));
             return undefined;
         }
+        // The renderer fits each current frame inside its own half, preserving aspect.
+        function moviePane(x, w) {
+            const side = splitLayout(), half = Math.floor(w / 2);
+            if (side === 'map-left') return { x: x + half, w: w - half, mapX: x, mapW: half };
+            if (side === 'map-right') return { x, w: half, mapX: x + half, mapW: w - half };
+            return { x, w, mapW: 0 };
+        }
+        function pictures(cv, movie, y, h, allowMovie, sidePanel) {
+            const movieW = movie.w - (sidePanel || 0);
+            if (!movie.mapW) {
+                if (allowMovie) cv.video(VID, ...vbox(movie.x, y, movieW, h), 0);
+                return;
+            }
+            const mapX = movie.mapX, mapW = movie.mapW;
+            cv.fillRect(mapX, y, mapW, h, C.bg);
+            if (mapIno !== null) cv.video(MAP_ID, mapX, y, mapW, h, 0);
+            else cv.text(translate('Waiting for the CarPlay map'), mapX + mapW / 2, y + h / 2, Math.min(24, mapW / 16), C.dim, {literal: true, align: 'center'});
+            if (allowMovie) cv.video(VID, movie.x, y, movieW, h, 0);
+            cv.fillRect(Math.max(mapX, movie.x) - 1, y, 2, h, C.edge);
+        }
         function drawPlayer(cv) {
             cv.fillRect(0, TOP, W, H - TOP, videoShown ? '#000000' : C.bg);
             if (videoShown) cv.fillRect(BOX.x, BOX.y, BOX.w, BOX.h, '#000000');
-            if (videoShown) cv.video(VID, ...vbox(BOX.x, BOX.y, BOX.w, BOX.h), 0);
-            const cx = BOX.x + BOX.w / 2, cy = BOX.y + BOX.h / 2 - 10, bot = BOX.y + BOX.h;
+            const movie = moviePane(BOX.x, BOX.w);
+            pictures(cv, movie, BOX.y, BOX.h, videoShown && !noVideo());
+            const cx = movie.x + movie.w / 2, cy = BOX.y + BOX.h / 2 - 10, bot = BOX.y + BOX.h;
             // the title and channel over a scrim at the top
             if (model.title) {
-                cv.gradientRect(BOX.x, BOX.y, BOX.w, 130, [[0, '#000000d0'], [1, '#00000000']]);
+                cv.gradientRect(movie.x, BOX.y, movie.w, 130, [[0, '#000000d0'], [1, '#00000000']]);
                 const it = model.item(model.id);
-                cv.text(fit(cv, model.title, 30, BOX.w - 60, LITB), BOX.x + 30, BOX.y + 48, 30, '#ffffff', LITB);
-                if (it && it.channel) cv.text(fit(cv, it.channel, 22, BOX.w - 60, LIT), BOX.x + 30, BOX.y + 82, 22, '#cccccc', LIT);
+                cv.text(fit(cv, model.title, 30, movie.w - 60, LITB), movie.x + 30, BOX.y + 48, 30, '#ffffff', LITB);
+                if (it && it.channel) cv.text(fit(cv, it.channel, 22, movie.w - 60, LIT), movie.x + 30, BOX.y + 82, 22, '#cccccc', LIT);
             }
             let mid = null;
             if (!model.connected) mid = translate('The MyTube service (driveview-d) is not running');
@@ -1595,14 +1635,14 @@ mgu.run({
             if (model.state === 'paused' && !mid) { cv.circle(cx, cy, 60, '#000000a0'); cv.arc(cx, cy, 57, 60, 0, 360, '#ffffff50'); tri(cv, cx + 5, cy, 46, '#ffffff'); }
             if (mid) {
                 if (model.state === 'paused') { cv.circle(cx, cy - 40, 46, '#000000a0'); tri(cv, cx + 4, cy - 40, 36, '#ffffff'); }
-                cv.text(fit(cv, mid, 34, 1500, LIT), W / 2, BOX.y + BOX.h / 2 + (model.state === 'paused' ? 50 : 12), 34, '#ffffff', { literal: true, align: 'center' });
+                cv.text(fit(cv, mid, 34, movie.w - 50, LIT), cx, BOX.y + BOX.h / 2 + (model.state === 'paused' ? 50 : 12), 34, '#ffffff', { literal: true, align: 'center' });
                 const help = playbackHint(model.active() && !noVideo() && (!cv.place || !gpu()));
-                if (help) cv.text(fit(cv, help, 24, 1500, LIT), W / 2, BOX.y + BOX.h / 2 + (model.state === 'paused' ? 88 : 56), 24, C.amber, { literal: true, align: 'center' });
+                if (help) cv.text(fit(cv, help, 24, movie.w - 50, LIT), cx, BOX.y + BOX.h / 2 + (model.state === 'paused' ? 88 : 56), 24, C.amber, { literal: true, align: 'center' });
             }
             // the progress bar at the bottom: the track, the part played, the scrubber; the times under it
             if (model.total > 0 && model.active() && model.state !== 'preparing') {
-                cv.gradientRect(BOX.x, bot - 120, BOX.w, 120, [[0, '#00000000'], [1, '#000000d8']]);
-                const tx = BOX.x + 30, tw = BOX.w - 60, ty = bot - 62, k = Math.min(1, model.elapsed / model.total), fx = tx + Math.round(tw * k);
+                cv.gradientRect(movie.x, bot - 120, movie.w, 120, [[0, '#00000000'], [1, '#000000d8']]);
+                const tx = movie.x + 30, tw = movie.w - 60, ty = bot - 62, k = Math.min(1, model.elapsed / model.total), fx = tx + Math.round(tw * k);
                 drawTrack(cv, tx, ty, tw, fx - tx);
                 cv.circle(fx, ty + 3, 9, C.accent);
                 cv.text(clock(model.elapsed), tx, bot - 20, 24, '#ffffff', LITB);
@@ -1633,7 +1673,7 @@ mgu.run({
         }
         // podcast mode (driving): artwork, title, chapter, the bar with chapter ticks and skipped segments, controls
         // a glove can hit (-10 s, play/pause, +10 s (held: previous / next), Close), the next video, a skipped-sponsor notice
-        function drawPodcast(cv, SW, SH, LX, tg, run, live) {
+        function drawPodcast(cv, SW, SH, LX, tg, run, live, s, origin) {
             cv.fillRect(0, 0, SW, SH, C.bg);
             const x0 = LX + 46, top = 40, ch = model.channel || (model.item(model.id) || {}).channel;
             cv.text('MyTube', x0, top + 30, 34, C.accent, LITB);
@@ -1678,7 +1718,7 @@ mgu.run({
                 if (bf) cv.circle(at(el), by + 5, 24, '#3ea6ff');
                 cv.circle(at(el), by + 5, bf || scrub ? 18 : 14, C.accent);
                 barT = () => tg(x0 - 10, by - 36, bw + 20, 80, run(() => model.toggle()), 'ov:bar', 0, turnSeek);
-                seekBar = { x0, w: bw, y0: by - 40, y1: by + 50, s: cv.place.scale };
+                seekBar = { x0, w: bw, y0: by - 40, y1: by + 50, s, origin };
                 scrubBubble(cv, at(el), by - 6);
                 cv.text(clock(el), x0, by + 50, 26, C.dim, LIT);
                 cv.text('-' + clock(tot - el), x0 + bw, by + 50, 26, C.dim, { literal: true, align: 'right' });
@@ -1734,30 +1774,33 @@ mgu.run({
         }
         let removeArmed = null;   // {id, t}: the player's Downloaded pressed once (ov:dl)
         function drawFull(cv) {
-            const pl = cv.place, s = pl.scale, FW = pl.w / s, SH = pl.h / s, dx = pl.ox / s, dy = pl.oy / s;
+            const pl = cv.place, movie = moviePane(0, pl.w);
+            // Draw controls and their hit areas in the same movie-local coordinates.
+            const ratio = movie.w / pl.w, s = pl.scale * ratio;
+            const FW = movie.w / s, SH = pl.h / s, dx = (movie.x - pl.ox) / pl.scale, dy = pl.oy / pl.scale;
             let SW = FW;                                   // the video's part: all of it, or left of the side pane
             cv.chrome = null;              // no header or bar composed over it (display.js present)
             // read: the page stays placed as the browsing pages (reaching down), so oy, and the targets with it, hold
             void cv.extra;
             const ctls = [];                               // the controls this frame shows (a double tap on them is theirs)
-            const tg = (x, y, w, h, run, key, r, turn, hold) => { ctls.push({ x, y, w, h }); return cv.target(x - dx, y - dy, w, h, run, key, r, turn, hold); };
+            const tg = (x, y, w, h, run, key, r, turn, hold) => { ctls.push({ x, y, w, h }); return cv.target(dx + x * ratio, y * ratio - dy, w * ratio, h * ratio, run, key, r * ratio, turn, hold); };
             cv.xf(1, 0, 0).fillRect(0, 0, pl.w, pl.h, '#000000');
             seekBar = null;                                // (set again where this frame draws the bar)
             const pod = model.active() && noVideo();   // driving: podcast mode (no picture, big controls, always shown)
             const pane = !pod && paneShown();
             if (pane) SW = FW - PANE_W;
             if (!pane) paneBody = null;                   // (shown: kept, pinned() reads it before drawPane places it again)
-            picArea = pod ? null : { SW, s, ctls };        // double taps: the video player only (podcast mode has its big buttons)
-            if (videoShown && !pod) cv.video(VID, ...vbox(0, 0, pane ? Math.round(SW * s) : pl.w, pl.h), 0);
+            picArea = pod ? null : { SW, s, origin: movie.x, ctls };        // double taps: the video player only (podcast mode has its big buttons)
+            pictures(cv, movie, 0, pl.h, videoShown && !noVideo(), pane ? Math.round(PANE_W * s) : 0);
             if (!overlay() && !pod) {
                 cv.xf(); ovKeys().forEach((k) => tg(0, 0, SW, SH, wake, k, 0, k === 'ov:bar' ? turnSeek : undefined));
                 picArea.ctls = [];                         // (hidden: those keys only wake it, no control under a tap)
                 return;
             }
-            cv.xf(s, 0, 0);
-            const LX = HMI.left / s, act = model.active(), live = model.state === 'playing' || model.state === 'paused';
+            cv.xf(s, movie.x, 0);
+            const LX = movie.x ? 0 : HMI.left / s, act = model.active(), live = model.state === 'playing' || model.state === 'paused';
             const cx = SW / 2, cy = SH / 2 - 6, run = (fn) => () => { fn(); wake(); };
-            if (pod) { drawPodcast(cv, SW, SH, LX, tg, run, live); hmiIcons(cv); return; }
+            if (pod) { drawPodcast(cv, SW, SH, LX, tg, run, live, s, movie.x); hmiIcons(cv); return; }
             // Hexagonal controls keep their existing hit areas and controller order.
             const ctl = (key, x, y, r, fn, glyph, hold) => {
                 const f = focusKey === key;
@@ -1918,7 +1961,7 @@ mgu.run({
                 if (bf) cv.circle(fx, y + 3, 18, '#ffffff');
                 cv.circle(fx, y + 3, bf || scrub ? 14 : 10, C.accent);
                 barT = () => tg(x0 - 10, y - 34, w + 20, 70, run(() => model.toggle()), 'ov:bar', 0, turnSeek);
-                seekBar = { x0, w, y0: y - 40, y1: y + 40, s };
+                seekBar = { x0, w, y0: y - 40, y1: y + 40, s, origin: movie.x };
                 scrubBubble(cv, fx, y - 8);
                 const tt0 = clock(el) + ' / ' + clock(model.total), tw = cv.textWidth(tt0, 24, LITB), chap = model.chapter();
                 cv.text(tt0, x0, SH - 22, 24, '#ffffff', LITB);
@@ -1944,7 +1987,7 @@ mgu.run({
                 cv.roundRect(hx, hy, tw, 64, 32, '#000000b0');
                 cv.text(t, hx + tw / 2, hy + 44, 34, '#ffffff', { literal: true, font: 'bold', align: 'center' });
             }
-            if (pane) drawPane(cv, SW, FW - SW, SH, tg, run, s);
+            if (pane) drawPane(cv, SW, FW - SW, SH, tg, run, s, movie.x);
             if (barT) barT();
             hmiIcons(cv);
         }
@@ -1960,7 +2003,7 @@ mgu.run({
             while (b + 1 < ls.length && ls[b + 1].g === ls[a].g) b++;
             if (a < paneVis.first || b >= paneVis.end) { paneTop = a; dirty = true; }
         }   // keyArmed: Remove key pressed once (its timer)
-        function drawPane(cv, x0, w, SH, tg, run, s) {
+        function drawPane(cv, x0, w, SH, tg, run, s, origin) {
             const id = model.id, ask = paneMode === 'ask';
             if (!ask) model.loadNotes(id, 'comments');
             else if (model.auth.state === 'signed_in') model.loadAsk(id);   // (free: YouTube's own suggested questions)
@@ -2062,7 +2105,7 @@ mgu.run({
             if (below) tg(x0, y1 - 8, w, 8, run(() => paneReveal(below)), below, 0);
             const retry = ask ? a && a.error && a.error !== 'signin' && a.error !== 'noask' && (() => model.loadAsk(id, true)) : cm && cm.error && (() => model.loadNotes(id, 'comments', true));
             tg(x0, y0, w, y1 - y0, run(() => { if (retry) retry(); }), 'ov:pane', 0, keyed ? undefined : (d) => { paneTop += d * 3; wake(); });
-            paneBody = { x0, y0, y1, s };
+            paneBody = { x0, x1: x0 + w, y0, y1, s, origin };
         }
         // Gemini's four-pointed star (the Ask button, the "Ask Gemini" line): two thin diamonds
         function sparkle(cv, x, y, r, c) {
@@ -2284,6 +2327,14 @@ mgu.run({
             dirty = true;
         }
         if (settings.onChange) settings.onChange((key) => {
+            if (key === 'screen_split') {
+                model.hi = hello();
+                helloSent = JSON.stringify(model.hi);
+                if (model.connected) ctl.send(Object.assign({cmd: 'hello'}, model.hi));
+                sync();
+                dirty = true;
+                kick();
+            }
             if (key === 'language') relang();
             if (key !== 'video_driving') return;
             if (settings.get('video_driving') !== true) { riskAgreed = false; if (mode === 'risk' && riskAsk) { riskAsk = false; goBack(riskFrom); } }

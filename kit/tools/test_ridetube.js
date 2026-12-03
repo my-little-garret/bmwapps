@@ -362,10 +362,11 @@ function scan(s) {
     for (let o = 0; o + 8 <= s.length;) {
         const t = s.readUInt32LE(o), len = s.readUInt32LE(o + 4);
         r.types.push(t);
-        if (t === 7) { r.pics = []; r.frames.push(r.pics); r.vrect = null; }   // vrect: the last frame's
+        if (t === 7) { r.pics = []; r.frames.push(r.pics); r.vrect = r.mapRect = null; }   // vrect: the last frame's
         if (t === 7) for (let i = o + 8; i + 28 <= o + 8 + len; i += 4) {
             const w = s.readUInt32LE(i);
             if (w === 19 && s.readUInt32LE(i + 24) === 1) { r.op19 = true; r.vrect = [4, 8, 12, 16].map((k) => s.readFloatLE(i + k)); }
+            if (w === 19 && s.readUInt32LE(i + 24) === 2) r.mapRect = [4, 8, 12, 16].map((k) => s.readFloatLE(i + k));
             if (w === 18 && s.readUInt32LE(i + 24) > 0 && s.readUInt32LE(i + 24) < 4096) { r.pics.push(s.readUInt32LE(i + 24)); r.all.push(s.readUInt32LE(i + 24)); }
         }
         o += 8 + len;
@@ -401,6 +402,7 @@ async function appFrames() {
     const d = await fakeDaemon(sock);
     process.env.MGU_YT_SOCKET = sock;
     process.env.MGU_RENDERD_FILE = file;
+    const mapFile = process.env.MGU_YT_MAP = path.join(dir, 'mgu-video-mytube-map');
     const vfile = process.env.MGU_YT_VIDEO = path.join(dir, 'mgu-video-driveview');
     const { headUnit } = require('./hu-stub');
     const hu = headUnit(stage, { dataDir: dir, fresh: true, image: () => Promise.resolve(), log: quiet });
@@ -439,7 +441,7 @@ async function appFrames() {
     hu.start();
     await until(() => d.cmds('auth_status').length, 3000, 'app connects and asks for the account');
     await until(() => d.cmds('hello').length, 3000, 'hello on connect');
-    assert.deepStrictEqual(d.cmds('hello')[0], { cmd: 'hello', app: require('../../apps/mytube/app.json').version, lang: 'ko', region: 'GB' }, 'Korean by default and the car region');
+    assert.deepStrictEqual(d.cmds('hello')[0], { cmd: 'hello', app: require('../../apps/mytube/app.json').version, splitMap: false, lang: 'ko', region: 'GB' }, 'Korean by default and the car region');
     assert.strictEqual(hu.settings.get('quality'), '480', 'tethering default');
     hu.settings.set('language', 'en');
     hu.settings.set('quality', 'auto');
@@ -651,9 +653,32 @@ async function appFrames() {
         await sleep(300); await hu.loopFn();
         assert.ok(frame().vrect, 'Video while driving: video while moving');
         assert.deepStrictEqual(d.cmds('video').slice(-1)[0], { cmd: 'video', on: true }, 'Video while driving: video on');
+        hu.ctx.settings.set('screen_split', 'map-left');
+        await sleep(300); await hu.loopFn();
+        const half = Math.floor(pl.w / 2);
+        assert.deepStrictEqual(frame().vrect, [half, 0, pl.w - half, pl.h]);
+        assert.strictEqual(frame().mapRect, null, 'no fabricated map while waiting');
+        fs.writeFileSync(mapFile, Buffer.alloc(128));
+        await sleep(350); await hu.loopFn();
+        assert.deepStrictEqual(frame().mapRect, [0, 0, half, pl.h]);
+        const playTarget = () => disp.pageTargets.find(t => t.key === 'ov:play');
+        assert(playTarget().x * pl.scale + pl.ox >= half, 'map-left: controls stay on the movie side');
+        assert.strictEqual(d.cmds('hello').slice(-1)[0].splitMap, true);
+        hu.ctx.settings.set('screen_split', 'map-right');
+        await sleep(300); await hu.loopFn();
+        assert.deepStrictEqual(frame().mapRect, [half, 0, pl.w - half, pl.h]);
+        assert.deepStrictEqual(frame().vrect, [0, 0, half, pl.h]);
+        assert((playTarget().x + playTarget().w) * pl.scale + pl.ox <= half, 'map-right: controls stay on the movie side');
         hu.ctx.settings.set('video_driving', false);
         await sleep(300); await hu.loopFn();
         assert.ok(!frame().vrect, 'setting off: no video while driving again');
+        assert.deepStrictEqual(frame().mapRect, [half, 0, pl.w - half, pl.h], 'navigation stays visible when movie is locked');
+        fs.unlinkSync(mapFile);
+        await sleep(350); await hu.loopFn();
+        assert.strictEqual(frame().mapRect, null, 'disconnected map removed');
+        hu.ctx.settings.set('screen_split', 'off');
+        await sleep(300); await hu.loopFn();
+        assert.strictEqual(d.cmds('hello').slice(-1)[0].splitMap, false);
         console.log('ok   Video while driving setting keeps the picture while moving');
         ['ov:rw', 'ov:play', 'ov:ff', 'ov:close'].forEach((k) => assert.ok(disp.pageTargets.some((t) => t.key === k && t.w > 120 && t.w < 300), 'podcast control ' + k + ': ' + keys()));
         assert.ok(disp.pageTargets.some((t) => t.key === 'ov:repeat'), 'podcast: Repeat in the header: ' + keys());
@@ -2013,7 +2038,7 @@ async function wp7Frames(x) {
     hu.ui.text = (n, t) => { hmi[n] = t; return ot.call(hu.ui, n, t); };
     set.set('language', 'ru');
     await until(() => d.cmds('hello').length > nHello, 2000, 'hello again');
-    assert.deepStrictEqual(d.cmds('hello').slice(-1)[0], { cmd: 'hello', app: ver, lang: 'ru', region: 'GB' }, 'hello: ru, the country still the car\'s (en_GB)');
+    assert.deepStrictEqual(d.cmds('hello').slice(-1)[0], { cmd: 'hello', app: ver, splitMap: false, lang: 'ru', region: 'GB' }, 'hello: ru, the country still the car\'s (en_GB)');
     // Home was on its way (asked in English): its answer comes, then Home is asked again in Russian
     await sleep(50);
     assert.ok(!d.got.slice(n0).some((m) => m.cmd === 'feed'), 'not asked twice while on its way');
@@ -2062,26 +2087,26 @@ async function wp7Frames(x) {
     d.send({ ev: 'auth', state: 'signed_in' });
     set.set('language', 'en');
     await until(() => d.cmds('hello').slice(-1)[0].lang === 'en', 2000, 'hello en');
-    assert.deepStrictEqual(d.cmds('hello').slice(-1)[0], { cmd: 'hello', app: ver, lang: 'en', region: 'GB' }, 'hello: en, the car\'s GB');
+    assert.deepStrictEqual(d.cmds('hello').slice(-1)[0], { cmd: 'hello', app: ver, splitMap: false, lang: 'en', region: 'GB' }, 'hello: en, the car\'s GB');
     hu.handlers.BTN_HOME(); await sleep(300); await drawn();
     assert.ok(texts.indexOf('Home') >= 0 && texts.indexOf('Watch later') >= 0 && texts.indexOf('Subs') >= 0 && !texts.some((t) => /[\u0400-\u04ff]/.test(t) && !/Новости|Первый|просмотров/.test(t)), 'English again: ' + texts.join('|'));
     // Auto: follows the car's language, at the switch and when the car changes it (one listener, from the start)
     assert.strictEqual(hmiLang.fns.length, 1, 'one languageChanged listener');
     hmiLang.now = 'ru_RU'; set.set('language', 'auto');
     await until(() => d.cmds('hello').slice(-1)[0].lang === 'ru', 2000, 'Auto: hello ru');
-    assert.deepStrictEqual(d.cmds('hello').slice(-1)[0], { cmd: 'hello', app: ver, lang: 'ru', region: 'RU' }, 'Auto on a Russian car: ru, RU');
+    assert.deepStrictEqual(d.cmds('hello').slice(-1)[0], { cmd: 'hello', app: ver, splitMap: false, lang: 'ru', region: 'RU' }, 'Auto on a Russian car: ru, RU');
     hmiLang.now = 'en_GB'; hmiLang.fns[0]('en_GB');
     await until(() => d.cmds('hello').slice(-1)[0].lang === 'en', 2000, 'Auto: hello en');
-    assert.deepStrictEqual(d.cmds('hello').slice(-1)[0], { cmd: 'hello', app: ver, lang: 'en', region: 'GB' }, 'Auto after the car went English: en, GB');
+    assert.deepStrictEqual(d.cmds('hello').slice(-1)[0], { cmd: 'hello', app: ver, splitMap: false, lang: 'en', region: 'GB' }, 'Auto after the car went English: en, GB');
     hmiLang.now = 'de_DE'; hmiLang.fns[0]('de_DE');
     await until(() => d.cmds('hello').slice(-1)[0].lang === 'de', 2000, 'Auto: hello de');
-    assert.deepStrictEqual(d.cmds('hello').slice(-1)[0], { cmd: 'hello', app: ver, lang: 'de', region: 'DE' }, 'Auto on a German car: YouTube in German for Germany');
+    assert.deepStrictEqual(d.cmds('hello').slice(-1)[0], { cmd: 'hello', app: ver, splitMap: false, lang: 'de', region: 'DE' }, 'Auto on a German car: YouTube in German for Germany');
     hu.handlers.BTN_HOME(); await sleep(300); await drawn();
     const DE = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'runtime', 'locales', 'de.json'), 'utf8'));
     assert.ok(texts.indexOf(DE.Home) >= 0 && texts.indexOf('Home') < 0, 'a German car on Auto: the app in German too: ' + texts.join('|'));
     hmiLang.now = 'sv_SE'; hmiLang.fns[0]('sv_SE');
     await until(() => d.cmds('hello').slice(-1)[0].lang === 'sv', 2000, 'Auto: hello sv');
-    assert.deepStrictEqual(d.cmds('hello').slice(-1)[0], { cmd: 'hello', app: ver, lang: 'sv', region: 'SE' }, 'Auto on a Swedish car: YouTube in Swedish for Sweden');
+    assert.deepStrictEqual(d.cmds('hello').slice(-1)[0], { cmd: 'hello', app: ver, splitMap: false, lang: 'sv', region: 'SE' }, 'Auto on a Swedish car: YouTube in Swedish for Sweden');
     await sleep(300); await drawn();
     assert.ok(texts.indexOf('Home') >= 0, 'no Swedish catalog: the app itself stays English: ' + texts.join('|'));
     hmiLang.now = 'en_GB'; hmiLang.fns[0]('en_GB');

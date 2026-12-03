@@ -23,7 +23,7 @@ struct Fit {
 inline uint16_t fit_even(double v) { return (uint16_t)((uint32_t)(v + 0.5) & ~1u); }
 
 inline Fit fit_frame(uint16_t cx, uint16_t cy, uint16_t cw, uint16_t ch, uint16_t sar_w, uint16_t sar_h,
-                     uint32_t out_w, uint32_t out_h, bool fill, bool no_upscale)
+                     uint32_t out_w, uint32_t out_h, bool fill, bool no_upscale, bool auto_crop = true)
 {
     Fit f;
     f.w = out_w ? out_w : cw;
@@ -34,7 +34,7 @@ inline Fit fit_frame(uint16_t cx, uint16_t cy, uint16_t cw, uint16_t ch, uint16_
         return f;
     const double sar = sar_w && sar_h ? (double)sar_w / sar_h : 1.0;
     const double src = (double)cw * sar / ch, dst = (double)f.w / f.h;
-    if (fill || (src > dst ? dst / src : src / dst) >= 0.85) {
+    if (fill || (auto_crop && (src > dst ? dst / src : src / dst) >= 0.85)) {
         if (src > dst) {
             f.src_w = fit_even(cw * dst / src);
             f.src_x = (uint16_t)(cx + ((cw - f.src_w) / 2 & ~1u));

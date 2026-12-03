@@ -26,7 +26,7 @@ const MEDIA_FILES = ['audio.m4a', 'index.bin', 'video.h264'];
 const VIDEO_DIR_MODE = 0o711;
 // thumb.rgba length -> [w, h]: 160x90 in caches from older proxies, 320x180 since 0.1.6
 const THUMB_SIZES = { 57600: [160, 90], 230400: [320, 180] };
-const VERSION = '0.1.5';   // component.json's (test_ytd.js checks): sent with a log report
+const VERSION = '0.1.6';   // component.json's (test_ytd.js checks): sent with a log report
 // the day this build was released (UTC), bumped with VERSION at each release (tools/release.py refuses one in the
 // future). A head unit clock before it is provably wrong: only then does TLS skip the certificate dates (certTime)
 const BUILT = '2026-12-02';
@@ -2153,9 +2153,37 @@ Daemon.prototype.onLine = function (line) {
     default: return this.emit({ ev: 'error', msg: 'unknown cmd ' + m.cmd });
     }
 };
-// `hello` {app, lang?, region?} -> hello{service, caps}. A lang or region that does not match is dropped (logged), never
-// refused: the app still learns the caps. Kept for this connection (onClient clears them) as the hl / gl of its requests
+// Stay subscribed across app restarts so the phone's initial keyframe is available.
+Daemon.prototype.setMapEnabled = function (on) {
+    const dir = this.opts.stateDir, marker = path.join(dir, 'map-enabled');
+    try {
+        if (on) {
+            if (!fs.existsSync(dir)) { mkdirp(path.dirname(dir)); fs.mkdirSync(dir, 0o700); }
+            if (!fs.existsSync(marker)) fs.closeSync(fs.openSync(marker, 'wx', 0o600));
+        } else if (fs.existsSync(marker)) {
+            fs.unlinkSync(marker);
+        } else if (!this.mapJob && !this.mapStopPending) {
+            return;
+        }
+    } catch (e) { this.log('map setting: ' + e.message); return; }
+    this.mapWanted = on;
+    if (this.mapJob) return;
+    const apply = () => {
+        const desired = this.mapWanted;
+        this.mapJob = true;
+        const run = this.opts.mapSystemctl || cp.execFile;
+        run('systemctl', [desired ? 'start' : 'stop', 'driveview-map.service'], { timeout: 15000 }, (err) => {
+            this.mapJob = false;
+            this.mapStopPending = !desired && !!err;
+            this.log('map receiver ' + (desired ? 'on' : 'off') + (err ? ': ' + err.message : ''));
+            if (this.mapWanted !== desired) apply();
+        });
+    };
+    apply();
+};
+// hello {app, lang?, region?, splitMap?}. Older clients leave the receiver preference untouched.
 Daemon.prototype.hello = function (m) {
+    if (typeof m.splitMap === 'boolean') this.setMapEnabled(m.splitMap);
     this.hl = typeof m.lang === 'string' && LANG_RE.test(m.lang) ? m.lang : null;
     this.gl = typeof m.region === 'string' && REGION_RE.test(m.region) ? m.region : null;
     const bad = (m.lang !== undefined && !this.hl ? ' (bad lang dropped)' : '') + (m.region !== undefined && !this.gl ? ' (bad region dropped)' : '');
