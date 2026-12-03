@@ -71,6 +71,7 @@ function count(n, one, other, tr) {
 }
 const { setImage } = require('./kit/record');
 const { listSheet } = require('./kit/sheet');
+const QRLOG = require('./kit/qrlog');
 const { HMI } = require('./kit/display');
 const Parked = require('./kit/parked');
 const { Touchpad, TouchMode, MODE: PAD_MODE } = require('./kit/touchpad');
@@ -1010,11 +1011,34 @@ mgu.run({
             cv.arc(x, y, 5, 13, 0, 360, c);
         }];
         const FIRST = ['video_driving'];
+        // Settings > QR log (0.1.6): the service's log, redacted, with the app's own lines, as QR codes for a phone's camera
+        // (kit/qrlog.js; tools/qrlog_decode.py reads the photos). The app's own log alone where the service can't: not
+        // running, older than 0.1.5, or no answer in QRLOG_MS (it runs the health check first: up to about 10 s)
+        const QRLOG_MS = 20000, APP_LOG = path.join(ctx.dataDir, ctx.spec.id + '.log');
+        function openQrLog() {
+            let asked = false, since = 0, local = null;
+            const ask = () => { local = null; since = Date.now(); asked = model.askQrLog(APP_VERSION, QRLOG.tailLines(APP_LOG, 24 * 1024)); };
+            ask();
+            return QRLOG.qrLogSheet({
+                app: 'mytube', version: APP_VERSION,
+                text: () => {
+                    const q = model.qrlog;
+                    if (asked && q && q.state === 'ready') return q.text;
+                    if (asked && q && q.state === 'loading' && model.connected && Date.now() - since < QRLOG_MS) return null;
+                    if (local === null) {
+                        local = 'app log only (' + (!model.connected ? 'service not connected' : !model.can('qrlog') ? 'service too old' : 'service did not answer') + ')\n' + QRLOG.logText(APP_LOG);
+                        log.info('qr log: the app log only');
+                    }
+                    return local;
+                },
+                refresh: ask,
+            });
+        }
         function openSettings() {
             const order = settings.schema.filter((s) => FIRST.indexOf(s.key) >= 0)
                 .concat(settings.schema.filter((s) => FIRST.indexOf(s.key) < 0));
             const view = Object.create(settings, { schema: { value: order } });   // the same values, saved and told as before
-            const sh = listSheet(view, null, { version: APP_VERSION });
+            const sh = listSheet(view, null, { version: APP_VERSION, extra: [{ label: 'QR log', value: 'Log codes to photograph', open: openQrLog }] });
             sh.settings = true;
             if (ctx.sheet && ctx.sheet(sh)) return;
             ui.open('MAIN');

@@ -282,5 +282,20 @@
   "A video with no chapters gets chapters from Ask": "챕터가 없는 동영상은 질문하기에서 챕터를 받습니다",
   "Repeat plays the video again and again": "반복 재생은 동영상을 계속 다시 재생합니다",
   "The cluster and head-up display show what plays next": "계기판과 헤드업 디스플레이에 다음 재생 항목이 표시됩니다",
-  "In the player, the touchpad shows its pointer and two fingers scroll Comments and Ask": "플레이어에서 터치패드 포인터가 보이고 두 손가락으로 댓글과 질문하기를 스크롤합니다"
+  "In the player, the touchpad shows its pointer and two fingers scroll Comments and Ask": "플레이어에서 터치패드 포인터가 보이고 두 손가락으로 댓글과 질문하기를 스크롤합니다",
+  "QR log": "QR 로그",
+  "Log codes to photograph": "휴대폰으로 찍어 보내는 로그",
+  "Previous page": "이전 페이지",
+  "Next page": "다음 페이지",
+  "Large codes": "크게 보기",
+  "Medium codes": "보통 보기",
+  "Small codes": "작게 보기",
+  "Refresh log": "로그 새로고침",
+  "Gathering the log...": "로그를 모으는 중...",
+  "Photograph every page with your phone": "휴대폰 카메라로 모든 페이지를 찍어",
+  "and send the photos with your question.": "문의 내용과 함께 사진을 보내 주세요.",
+  "The newest lines are on page 1.": "가장 최근 기록이 1페이지에 있습니다.",
+  "Small: more text per code, hold the phone steady.": "작게 보기: 한 장에 더 많이 담깁니다. 흔들리지 않게 찍어 주세요.",
+  "Large: easiest to scan, more pages.": "크게 보기: 가장 잘 읽히지만 페이지가 늘어납니다.",
+  "Too hard to scan? Try Large codes.": "잘 안 읽히면 '크게 보기'로 바꿔 보세요."
 }

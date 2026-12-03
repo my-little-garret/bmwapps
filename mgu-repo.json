@@ -8,7 +8,7 @@
       "mguHmi": ["ID7"],
       "uninstallable": true,
       "requires": {
-        "driveview-d": "0.1.4",
+        "driveview-d": "0.1.5",
         "mgu-render": "0.6.11",
         "mgu-inputgate": "1.0.0"
       },

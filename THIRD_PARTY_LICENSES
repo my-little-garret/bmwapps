@@ -4,6 +4,8 @@ Third-party licences
 RideTube itself is GPL-3.0-or-later (LICENSE). The parts below come from others.
 
 1. kit/ - the idrive7-apps app kit (github.com/cauliflowermossgrape/idrive7-apps), MIT (also kit/LICENSE):
+   kit/runtime/qrcode.js, kit/runtime/qrlog.js and tools/qrlog_decode.py (MyTube's QR log) come from the same kit as
+   published in github.com/akakingj/myapp-id7 (commit 7638d8f), under the same licence and copyright:
 
     MIT License
 

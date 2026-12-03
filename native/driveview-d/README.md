@@ -190,6 +190,7 @@ App → daemon (every `case` of `onLine` in `ytd.js`, no more, no fewer: `test_y
 | `{"cmd":"channel","id":"UC.."}` | → `channel` (its page), or its error as `feed`, or `bad channel` |
 | `{"cmd":"playlists"}` | → `playlists` (the account's playlists, or error as `feed`) |
 | `{"cmd":"playlist","id":".."}` | → `playlist` (its videos, or error as `feed`, or `bad playlist`) |
+| `{"cmd":"qr_log","app":"0.1.6","log":["<app log line>"]}` | cap `qrlog` (MyTube service 0.1.5): the same log as `send_logs` (the ring, ytdec.log's tail, the SOME/IP notes, the health check) with the app's own lines, one timeline (`hh:mm:ss a|s|v msg` under `-- <date>` lines, at most 64 kB, the newest kept, the notes and health last), redacted as a report → `qr_log`. Nothing leaves the car: the app draws it as QR codes (Settings → QR log). A second one while one runs is ignored |
 | `{"cmd":"send_logs","app":"0.4.0"}` | the recent log and the health check's lines, redacted, to the log relay (below, "Log reports") → `logs_sent` or `logs_error`; a second one while one is on its way is ignored |
 | `{"cmd":"health"}` | 0.4.0, cap `health`: → one `{"ev":"health","key","ok","text"}` per check as each one ends, then `{"ev":"health","done":true}`, all within about 8 s. The 11 keys (`node22` dropped in 0.1.3: no jap-node22): `service`, `node`, `python`, `ytdlp`, `uid`, `lease`, `dns`, `tls`, `free`, `audio`, `socket` (`ytdlp`, `dns` and `tls` from `ytfetch.py check --json`, run as the fetch uid). Every key is answered; a check that could not run says `not checked: <why>`. `text` is one short line with no address (IP, MAC), video id or title |
 | `{"cmd":"related","id":".."}` | 0.4.0, cap `related`: → `{"ev":"related","id","items":[item]}` (the TVHTML5 watch-next tiles, the video itself left out, ≤ 100; kept 10 min per video and language) or `{"ev":"related","id","error"}` (`bad id`, `related offline`) |
@@ -245,6 +246,7 @@ Daemon → app:
 - `{"ev":"channel","id","items":[item],"shelves":[..]}` or `{"ev":"channel","id","error"}`: a channel's page (Videos,
   Popular...), as `feed`.
 - `{"ev":"playlists",..}`, `{"ev":"playlist",..}`, `{"ev":"logs_sent",..}`, `{"ev":"logs_error",..}`: below.
+- MyTube service 0.1.5, cap `qrlog`: `{"ev":"qr_log","text":"..."}` (or `{"ev":"qr_log","error":"failed"}`): the timeline `qr_log` asked for.
 - 0.4.0 / 0.4.1, cap-gated: `{"ev":"health",..}`, `{"ev":"related",..}`, `{"ev":"ytdlp",..}` (shapes in the table).
 - 0.5.9, caps `comments`, `summary` and `ask`: `{"ev":"comments",..}`, `{"ev":"replies",..}`, `{"ev":"avatar",..}`, `{"ev":"summary",..}`, `{"ev":"ask",..}`, `{"ev":"ask_answer",..}`, `{"ev":"moments",..}` (the table); `{"ev":"gemini","set":bool}`
   after every `hello` and whenever the key is saved or removed: whether the service holds a Gemini API key. The key is the

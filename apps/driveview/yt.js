@@ -6,6 +6,7 @@
  *          App -> daemon: search{q} thumb{id} play{id,rect:"WxH",fill,noUpscale} pause resume seek{ms} stop quality{quality} fill{on} video{on} status
  *                         auth_status auth sign_out feed{which:home|subs|wl|hist} channels channel{id} playlists playlist{id}
  *                         send_logs{app}: the service's recent log, redacted, to the developer
+ *                         qr_log{app,log}: the service's log with the app's lines, redacted, for the QR codes (cap qrlog)
  *                         hello{app,lang,region?}: on connect, after the rest; the service's caps come back
  *                         health (cap health), related{id} (cap related)
  *                         comments{id} (cap comments), summary{id} (cap summary), gemini_key{key:null}: the Gemini key removed
@@ -22,6 +23,7 @@
  *                         playlists{items:[{id,title,count,meta,thumb}]|error}: the account's playlists (thumb: a video id)
  *                         playlist{id,title?,items|error}: a playlist's videos
  *                         logs_sent{id}: the code to quote in a GitHub issue; logs_error{msg:closed|busy|offline|failed}
+ *                         qr_log{text} (or {error}): the timeline the settings' QR log draws
  *                         hello{service,caps}: what the service really answers (0.4.0 on); an older one answers
  *                         error "unknown cmd hello": no caps. Entries for a feature hide unless can(<its cap>)
  *                         hello's clock "2026-10-13", then clock{clock|null}: the head unit's clock is wrong and the
@@ -520,6 +522,20 @@ class Model {
     _video() {
         if (!this.connected || this.videoOn === this.wantVideo) return;
         if (this.send({ cmd: 'video', on: this.wantVideo })) this.videoOn = this.wantVideo;
+    }
+
+    /* ---------- MyTube 0.1.6: Settings > QR log ---------- */
+    /** asks the service (cap qrlog) for its log with the app's own lines (log: [line]); false: not connected or too old */
+    askQrLog(app, log) {
+        if (!this.connected || !this.can('qrlog')) return false;
+        if (!this.send({ cmd: 'qr_log', app, log })) return false;
+        this.qrlog = { state: 'loading', t: Date.now() };
+        this._changed();
+        return true;
+    }
+    ev_qr_log(m) {
+        if (!this.qrlog || this.qrlog.state !== 'loading') return;
+        this.qrlog = typeof m.text === 'string' ? { state: 'ready', text: m.text } : { state: 'error' };
     }
 
     /* ---------- 0.4.0 (caps): watch-next, the health check, the resume notice ---------- */

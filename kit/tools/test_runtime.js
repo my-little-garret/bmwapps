@@ -382,7 +382,7 @@ function rideTubeStrings() {
     ['Settings', 'Done', 'Back', 'Version'].forEach(add);
     return [...out];
 }
-const RT_SOURCES = ['apps/driveview/main.js', 'apps/driveview/health.js', 'apps/driveview/search.js', 'apps/driveview/remote.js', 'apps/driveview/yt.js', 'apps/driveview/news.js', 'apps/driveview/app.json', 'kit/runtime/sheet.js']
+const RT_SOURCES = ['apps/driveview/main.js', 'apps/driveview/health.js', 'apps/driveview/search.js', 'apps/driveview/remote.js', 'apps/driveview/yt.js', 'apps/driveview/news.js', 'apps/driveview/app.json', 'kit/runtime/sheet.js', 'kit/runtime/qrlog.js']
     .map((f) => fs.readFileSync(path.join(__dirname, '..', '..', f), 'utf8')).join('\n').replace(/\\(['"])/g, '$1');
 const RU = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'runtime', 'locales', 'ru.json'), 'utf8'));
 const BRAND = /^(MyTube|720p)$/;   // names, no row

@@ -1675,7 +1675,7 @@ async function wp5Frames(x) {
     assert.ok(disp.sheet && disp.sheet.settings, 'Settings: the settings sheet over the page');
     const vrow = disp.sheet.rows()[0];
     assert.ok(/^Video while driving/.test(vrow.label) && vrow.kind === 'toggle' && vrow.on === false, 'Video while driving first: ' + JSON.stringify(vrow));
-    assert.strictEqual(disp.sheet.rows().length, hu.ctx.settings.schema.filter((s) => !s.hidden).length, 'every setting there');
+    assert.strictEqual(disp.sheet.rows().length, hu.ctx.settings.schema.filter((s) => !s.hidden).length + 1, 'every setting there, then QR log (0.1.6)');
     assert.deepStrictEqual(uiOpened, [], 'not the HMI menu');
     disp.sheet.focus = 0; disp.sheet.choose();
     await sleep(300); await drawn();
@@ -1686,6 +1686,59 @@ async function wp5Frames(x) {
     assert.strictEqual(hu.ctx.settings.get('video_driving'), false, 'Cancel: off again');
     assert.ok(tgt('rail:home'), 'back on the page: ' + keys());
     console.log('ok   rail Settings: the settings sheet, Video while driving first, its disclaimer');
+    // (0.1.6) Settings > QR log, the settings' last row: the log as QR codes in the settings' place. A service without the
+    // qrlog cap: the app's own log at once; with it: qr_log asked (with the app's lines), the codes once its text comes
+    {
+        const zlib = require('zlib');
+        const body = (b) => { const i = b.indexOf(10); return [b.slice(0, i).toString(), zlib.inflateRawSync(b.slice(i + 1)).toString()]; };
+        tgt('rail:settings').run();
+        await sleep(50);
+        const rows = disp.sheet.rows(), last = rows[rows.length - 1];
+        assert.ok(last.label === 'QR log' && last.kind === 'more', 'QR log last: ' + JSON.stringify(last));
+        disp.sheet.focus = rows.length - 1; disp.sheet.choose();
+        const qs = disp.sheet.child;
+        assert.ok(qs && qs.qrlog, 'the QR log in the settings\' place');
+        assert.strictEqual(d.cmds('qr_log').length, 0, 'no qrlog cap: not asked');
+        const own = qs.contents();
+        assert.ok(own && own.length >= 1, 'the app\'s own log at once');
+        const h0 = body(own[0]);
+        assert.ok(/^MGULOG2 d0 mytube \d+\.\d+\.\d+ 1\/\d$/.test(h0[0]) && /^app log only \(service too old\)/.test(h0[1].split('\n').concat(body(own[own.length - 1])[1].split('\n')).find((l) => /^app log only/.test(l)) || ''),
+            'the header, and the app-only note: ' + h0[0]);
+        d.send({ ev: 'hello', service: '0.1.5', caps: ['health', 'related', 'hist', 'qrlog'] });
+        await sleep(100);
+        const k = { refresh: 3, next: 1, back: 4 };
+        for (let i = 0; i < 5; i++) disp.sheet.move(-1);
+        for (let i = 0; i < k.refresh; i++) disp.sheet.move(1);
+        await disp.sheet.press();
+        await until(() => d.cmds('qr_log').length, 2000, 'qr_log asked');
+        const ask = d.cmds('qr_log').slice(-1)[0];
+        assert.ok(ask && /^\d+\.\d+\.\d+$/.test(ask.app) && Array.isArray(ask.log), 'qr_log asked with the version and the app\'s lines: ' + JSON.stringify(ask && ask.app));
+        assert.strictEqual(qs.contents(), null, 'loading until the text comes');
+        const lines = ['-- 2026-12-03'];
+        for (let i = 0; i < 400; i++) lines.push('10:' + String(Math.floor(i / 60)).padStart(2, '0') + ':' + String(i % 60).padStart(2, '0') + ' s line ' + i + ' ' + (i * 7919 % 100003).toString(36));
+        d.send({ ev: 'qr_log', text: lines.join('\n') });
+        await sleep(100); await drawn();
+        const got = qs.contents();
+        assert.ok(got && got.length >= 2, 'the service\'s text as codes: ' + (got && got.length));
+        assert.ok(/ s line 399 /.test(body(got[0])[1] + ' '), 'page 1: the newest');
+        const all = got.slice().reverse().map((b) => body(b)[1].split('\n').filter((l) => !/^-- /.test(l)).map((l) => l.replace(/^(\+\d+|\d\d:\d\d:\d\d) /, ''))).reduce((a, b) => a.concat(b), []);
+        assert.deepStrictEqual(all, lines.slice(1).map((l) => l.slice(9)), 'every line back, in order');
+        for (let i = 0; i < 5; i++) disp.sheet.move(-1);
+        disp.sheet.move(1);                                          // Next page
+        await disp.sheet.press();
+        assert.strictEqual(qs.state().page, 1, 'Next: page 2');
+        disp.sheet.move(1);                                          // the size: Medium -> Large, back to page 1
+        await disp.sheet.press();
+        assert.deepStrictEqual([qs.state().size, qs.state().page], ['large', 0]);
+        for (let i = 0; i < 5; i++) disp.sheet.move(1);              // Back: the settings again
+        await disp.sheet.press();
+        assert.ok(disp.sheet && disp.sheet.settings && !disp.sheet.child, 'Back: the settings');
+        disp.closeSheet();
+        await sleep(50); await drawn();
+        d.send({ ev: 'hello', service: '0.4.0', caps: ['health', 'related', 'hist'] });
+        await sleep(100); await drawn();
+    }
+    console.log('ok   Settings > QR log: the app\'s own log without the cap; qr_log asked with it, every line back from the codes');
     // History: a feed page; a Short hidden unless the setting shows them
     tgt('rail:hist').run();
     await until(() => d.cmds('feed').slice(-1)[0].which === 'hist', 2000, 'History asked');

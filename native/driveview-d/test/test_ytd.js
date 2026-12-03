@@ -2614,8 +2614,8 @@ async function main() {
     });
 
     await t('hello: service version and caps; lang / region kept for the connection; a bad one dropped, never refused', async () => {
-        const FROZEN = ['health', 'related', 'hist', 'ytdlp', 'remote', 'proxy', 'stream', 'download', 'loop', 'comments', 'summary', 'ask'];
-        assert.deepStrictEqual(CAPS, ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask'], 'what of the protocol answers for real (WP1: related, hist; WP4: health; WP9: remote; WP6: ytdlp; 0.5.0: download; 0.5.3: proxy, store or off; 0.5.8: loop; 0.5.9: comments, summary, ask)');
+        const FROZEN = ['health', 'related', 'hist', 'ytdlp', 'remote', 'proxy', 'stream', 'download', 'loop', 'comments', 'summary', 'ask', 'qrlog'];
+        assert.deepStrictEqual(CAPS, ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'qrlog'], 'what of the protocol answers for real (WP1: related, hist; WP4: health; WP9: remote; WP6: ytdlp; 0.5.0: download; 0.5.3: proxy, store or off; 0.5.8: loop; 0.5.9: comments, summary, ask; MyTube 0.1.5: qrlog)');
         assert.ok(CAPS.every((x) => FROZEN.indexOf(x) >= 0), 'caps only from the frozen names');
         c.clear();
         c.send({ cmd: 'hello', app: '0.4.0', lang: 'ru', region: 'RU' });
@@ -4442,6 +4442,48 @@ async function main() {
             const b = x.report('0.4.0', [{ key: 'tls', ok: false, text: 'via 81.82.83.84 to KnownVid001' }]);
             assert.ok(/--- health\nhealth tls FAIL via \[ip\] to v#[0-9a-f]{4}$/.test(b.log), b.log.slice(-80));
             assert.ok(!/--- health/.test(x.report('0.4.0').log), 'no block without lines');
+        });
+
+        await t('qr_log (service 0.1.5): the app\'s lines, the ring and ytdec.log as one timeline, health last, redacted as a report; nothing sent', async () => {
+            fs.writeFileSync(hctl, 'hostile');
+            let posted = 0;
+            const x = hd({ reportUrl: 'http://127.0.0.1:1', ytRequest: async () => { posted++; return { status: 200, body: '{"id":"ABC123"}' }; } });
+            const evs = [];
+            x.emit = (e) => evs.push(e);
+            x.log('ytfetch: fetch KnownVid001 done');
+            await x.qrLog({ cmd: 'qr_log', app: '0.1.6', log: ['2000-01-01T00:00:01.000Z INFO page home', '2000-01-01T00:00:02.000Z SDK_WARN chatter',
+                '2000-01-01T00:00:03.000Z ERROR tap failed', '    at stack (main.js:1)', '2099-01-01T00:00:00.000Z WARN later, from me@example.com about KnownVid001'] });
+            assert.strictEqual(posted, 0, 'nothing leaves the car');
+            assert.deepStrictEqual(evs.map((e) => e.ev), ['qr_log']);
+            const text = evs[0].text, ls = text.split('\n');
+            assert.deepStrictEqual(ls.slice(0, 4), ['-- 2000-01-01', '00:00:01 a page home', '00:00:03 a ERROR tap failed', '00:00:03 a   at stack (main.js:1)'],
+                'the oldest first, the SDK\'s chatter out, a stack line with its line: ' + ls.slice(0, 4).join(' | '));
+            assert.ok(/^\d\d:\d\d:\d\d s ytfetch: fetch v#[0-9a-f]{4} done$/.test(ls.find((l) => / s ytfetch: fetch /.test(l)) || ''), 'the ring, its id tagged');
+            const later = ls.indexOf('-- 2099-01-01');
+            assert.ok(later > 0 && /^00:00:00 a WARN later, from \[email\] about v#[0-9a-f]{4}$/.test(ls[later + 1]), 'the app\'s lines redacted too: ' + ls[later + 1]);
+            const hs = ls.filter((l) => /^health /.test(l));
+            assert.deepStrictEqual(hs.map((l) => l.split(' ')[1]), H.KEYS, 'each health key, in order');
+            assert.deepStrictEqual(ls.slice(-H.KEYS.length), hs, 'health last (page 1 of the codes)');
+            assert.ok(ls.indexOf('service ' + VERSION + ', app 0.1.6') > later, 'the versions before the notes');
+            NO.concat(['chatter', 'me@example.com']).forEach((s) => assert.ok(text.indexOf(s) < 0, s + ' in the QR log'));
+            // one at a time; a bad app version said as unknown; no log from the app: the service's own
+            evs.length = 0;
+            await Promise.all([x.qrLog({ app: '1; rm' }), x.qrLog({ app: '0.1.6' })]);
+            assert.strictEqual(evs.length, 1, 'a second ask while one runs: dropped');
+            assert.ok(evs[0].text.indexOf('service ' + VERSION + ', app unknown') >= 0);
+        });
+
+        await t('qrTimeline: sources merged by time (a source\'s own order kept), the newest kept under the cap, every day named', async () => {
+            const { qrTimeline } = ytdjs;
+            const a = ['2026-01-01T10:00:05.000Z INFO a1', '2026-01-02T00:00:01.000Z INFO a2'];
+            const s2 = ['2026-01-01T10:00:05.000Z s1', '2026-01-01T10:00:04.000Z s0-late'];
+            const v = ['2026-01-01 23:59:59.500 v1'];
+            assert.strictEqual(qrTimeline([['a', a], ['s', s2], ['v', v]], ['tail'], 1e6),
+                '-- 2026-01-01\n10:00:04 s s0-late\n10:00:05 a a1\n10:00:05 s s1\n23:59:59 v v1\n-- 2026-01-02\n00:00:01 a a2\ntail');
+            const cut = qrTimeline([['a', a], ['s', s2], ['v', v]], ['tail'], 40);
+            assert.strictEqual(cut, '-- 2026-01-02\n00:00:01 a a2\ntail', 'the newest that fit, with its day');
+            assert.strictEqual(qrTimeline([['s', ['no time first', '2026-01-01T00:00:00Z x', 'x again?', '2026-01-01T00:00:01Z x', '2026-01-01T00:00:02Z x']]], [], 1e6),
+                '-- 2026-01-01\n00:00:00 s x\n00:00:00 s   x again?\n00:00:01 s x', 'a line with no time before any: dropped; the same message twice in a row: once');
         });
 
         await t('health.clean: one short printable line, addresses masked, versions and words kept', async () => {

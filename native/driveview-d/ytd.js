@@ -26,17 +26,19 @@ const MEDIA_FILES = ['audio.m4a', 'index.bin', 'video.h264'];
 const VIDEO_DIR_MODE = 0o711;
 // thumb.rgba length -> [w, h]: 160x90 in caches from older proxies, 320x180 since 0.1.6
 const THUMB_SIZES = { 57600: [160, 90], 230400: [320, 180] };
-const VERSION = '0.1.4';   // component.json's (test_ytd.js checks): sent with a log report
+const VERSION = '0.1.5';   // component.json's (test_ytd.js checks): sent with a log report
 // the day this build was released (UTC), bumped with VERSION at each release (tools/release.py refuses one in the
 // future). A head unit clock before it is provably wrong: only then does TLS skip the certificate dates (certTime)
 const BUILT = '2026-12-02';
 // what `hello` says this build answers for real. The frozen names: health, related, hist (feed hist|liked), ytdlp,
 // remote, proxy, stream, download (library, download, remove, auto_download). A package adds its name here (through the integrator) once its command works
-const CAPS = ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask'];
+const CAPS = ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'qrlog'];
 const LANG_RE = /^[a-z]{2}$/, REGION_RE = /^[A-Z]{2}$/;   // hello's lang ("ru") and region ("RU")
 // the log relay (send_logs posts <REPORT_URL>/v1/report): the only place reports go. MGU_YT_REPORT_URL or opts.reportUrl override it
 const REPORT_URL = '';
 const RING_MAX = 1500, REPORT_MAX = 200 * 1024, OS_MAX = 2048; // log lines kept for a report; its log and os caps (bytes)
+// qr_log: the merged log's cap (the app's 8 codes hold about 30 kB of it), the app lines taken and their length
+const QR_MAX = 64 * 1024, QR_APP_LINES = 600, QR_LINE_MAX = 300;
 
 function defaults() {
     const env = process.env;
@@ -1402,6 +1404,49 @@ function tailLines(f, n) {
     } catch (e) { return []; }
 }
 
+// ---- qr_log: one timeline for the app's QR codes. sources [[tag, lines]] (a: the app's log "ISO LEVEL msg", s: the
+// daemon's ring "ISO msg", v: ytdec.log "YYYY-MM-DD HH:MM:SS.mmm msg", in the car's local time - UTC on the units seen),
+// tail: lines with no time (SOME/IP notes, health) at the very end. -> "-- <date>" lines and "hh:mm:ss <tag> msg" lines,
+// oldest first, at most max bytes from the newest. A line with no time (a stack's) goes with the line before it.
+function qrTimeline(sources, tail, max) {
+    const all = [];
+    sources.forEach((src) => {
+        let last = null, prev = null;
+        src[1].forEach((l) => {
+            const m = /^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d)(?:\.\d+)?Z? (.*)$/.exec(String(l));
+            let msg;
+            if (!m) {
+                if (!last || !String(l).trim()) return;
+                msg = '  ' + String(l).trim();
+            } else {
+                last = { d: m[1], t: m[2] };
+                msg = m[3];
+                if (src[0] === 'a') {
+                    const lv = /^(\w+) (.*)$/.exec(msg);
+                    if (lv) {
+                        if (/^SDK_/.test(lv[1]) && lv[1] !== 'SDK_ERROR') return;      // BMW's SDK: its errors only
+                        msg = (lv[1] === 'INFO' ? '' : lv[1] + ' ') + lv[2];
+                    }
+                    if (/^(loop MAIN|display: \d)/.test(msg)) return;                  // frame-rate lines
+                }
+            }
+            msg = msg.slice(0, QR_LINE_MAX);
+            if (msg === prev) return;                                                 // the same line again
+            prev = msg;
+            all.push({ k: last.d + ' ' + last.t, d: last.d, line: last.t + ' ' + src[0] + ' ' + msg, i: all.length });
+        });
+    });
+    all.sort((x, y) => (x.k < y.k ? -1 : x.k > y.k ? 1 : x.i - y.i));
+    // the newest that fit (the day lines added after: a page needs its date)
+    const end = (tail || []).map(String);
+    let size = end.reduce((n, l) => n + Buffer.byteLength(l) + 1, 0), from = all.length;
+    while (from > 0 && size + Buffer.byteLength(all[from - 1].line) + 14 <= max) size += Buffer.byteLength(all[--from].line) + 1;
+    const out = [];
+    let day = '';
+    all.slice(from).forEach((e) => { if (e.d !== day) { day = e.d; out.push('-- ' + day); } out.push(e.line); });
+    return out.concat(end).join('\n');
+}
+
 // ---------------------------------------------------------------- daemon
 function Daemon(o) {
     this.opts = Object.assign(defaults(), o || {});
@@ -2087,6 +2132,7 @@ Daemon.prototype.onLine = function (line) {
     case 'playlists': return this.account.playlists();
     case 'playlist': return this.account.playlist(m.id);
     case 'send_logs': return this.sendLogs(m.app);
+    case 'qr_log': return this.qrLog(m);
     case 'hello': return this.hello(m);
     case 'health': return this.health();
     case 'related': return this.related(m.id);
@@ -2946,6 +2992,31 @@ Daemon.prototype.report = function (app, health) {
     return { app: /^[\d.]{1,12}$/.test(String(app)) ? String(app) : 'unknown', service: VERSION,
         os: lastBytes(red(lines(path.join(this.opts.etcDir, 'os-release')).slice(0, 5)), OS_MAX).join('\n'),
         log: lastBytes(red(log), REPORT_MAX).join('\n') };
+};
+// ---- qr_log {app, log}: the same log as send_logs (the ring, ytdec.log's tail, the SOME/IP notes, the health check)
+// with the app's own lines (log: its file's newest lines, as written), one timeline (qrTimeline), redacted as a report
+// -> qr_log{text}. Nothing leaves the car: the app draws it as QR codes for a phone to photograph. One at a time.
+Daemon.prototype.qrLog = async function (m) {
+    if (this.qrBusy) return undefined;
+    this.qrBusy = true;
+    try {
+        let health = [];
+        try { health = (await require('./health.js').run(this, VERSION)) || []; } catch (e) { this.log('qr log: health ' + (e && e.message || e)); }
+        const app = Array.isArray(m.log) ? m.log.filter((l) => typeof l === 'string').slice(-QR_APP_LINES) : [];
+        const ver = /^[\d.]{1,12}$/.test(String(m.app)) ? String(m.app) : 'unknown';
+        const head = ['service ' + VERSION + ', app ' + ver];
+        const tail = (this.audio.diag || []).concat(health.map((h) => 'health ' + h.key + ' ' + (h.ok ? 'ok' : 'FAIL') + ' ' + h.text));
+        const text = qrTimeline([['a', app], ['s', this.ring], ['v', tailLines(path.join(this.opts.logDir, 'ytdec.log'), 300)]], head.concat(tail), QR_MAX);
+        const k = this.known(), salt = crypto.randomBytes(16).toString('hex');
+        const out = redactLog(text, k, salt, this.opts.cacheDir);
+        this.log('qr log: ' + out.length + ' characters');
+        return this.emit({ ev: 'qr_log', text: out });
+    } catch (e) {
+        this.log('qr log: ' + (e && e.message || e));
+        return this.emit({ ev: 'qr_log', error: 'failed' });
+    } finally {
+        this.qrBusy = false;
+    }
 };
 Daemon.prototype.sendLogs = async function (app) {
     if (!this.opts.reportUrl) return this.emit({ ev: 'logs_error', msg: 'closed' });
@@ -4060,7 +4131,7 @@ Daemon.prototype.close = async function () {
     if (this.server) this.server.close();
 };
 
-module.exports = { BUILT: BUILT, ramMount: ramMount, nextPageToken: nextPageToken, clockBehind: clockBehind, qualityHeight: qualityHeight, channelTiles: channelTiles, playlistTiles: playlistTiles, playlistTitle: playlistTitle, addToPlaylistItems: addToPlaylistItems, Daemon: Daemon, Audio: Audio, Account: Account, feedItems: feedItems, isPlayable: isPlayable, redactLog: redactLog, VERSION: VERSION, CAPS: CAPS, REPORT_URL: REPORT_URL, feedShelves: feedShelves, ytRequest: ytRequest, uplinkLookup: uplinkLookup, pickFetchUid: pickFetchUid, pickUid: pickUid, fetchRequest: fetchRequest, listCache: listCache, pruneCache: pruneCache, isReady: isReady };
+module.exports = { BUILT: BUILT, ramMount: ramMount, nextPageToken: nextPageToken, clockBehind: clockBehind, qualityHeight: qualityHeight, channelTiles: channelTiles, playlistTiles: playlistTiles, playlistTitle: playlistTitle, addToPlaylistItems: addToPlaylistItems, Daemon: Daemon, Audio: Audio, Account: Account, feedItems: feedItems, isPlayable: isPlayable, redactLog: redactLog, qrTimeline: qrTimeline, VERSION: VERSION, CAPS: CAPS, REPORT_URL: REPORT_URL, feedShelves: feedShelves, ytRequest: ytRequest, uplinkLookup: uplinkLookup, pickFetchUid: pickFetchUid, pickUid: pickUid, fetchRequest: fetchRequest, listCache: listCache, pruneCache: pruneCache, isReady: isReady };
 
 // the head unit's date (YYYY-MM-DD) when its clock is provably wrong (before BUILT), else null. A clock ahead of real
 // time cannot be proven wrong: it gets nothing

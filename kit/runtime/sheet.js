@@ -11,7 +11,9 @@
  *   top()       (optional) the controller is at the sheet's top: pushed up, it goes to the header's tabs
  *   title       the header's text
  *
- *   listSheet(settings)     the app's settings: a row per setting, a list of values to pick from
+ *   listSheet(settings)     the app's settings: a row per setting, a list of values to pick from; opts.extra: the
+ *                           app's own rows at the very bottom ({ label, value, open() -> a sheet shown in its place,
+ *                           its Back / 'close' back to the settings })
  *   cardSheet(spec)         a card: title, rows of label and value, action buttons
  *   list(), pill()          the settings' scrolling rows and round buttons, for an app's own sheets
  */
@@ -103,14 +105,17 @@ function values(s) {
     return null;
 }
 
-/** opts: { version } (the app's, shown at the settings' top) */
+/** opts: { version (the app's, shown at the settings' top), extra (the app's own rows after the settings: [{ label,
+ * value, open() -> a sheet drawn in the settings' place until its 'close' }], or a function giving them) } */
 function listSheet(settings, title, opts) {
     const version = opts && opts.version;
     const schema = settings.schema.filter((s) => !s.hidden);
+    const extra = () => { try { const x = opts && opts.extra; return (typeof x === 'function' ? x() : x) || []; } catch (e) { return []; } };
     const sh = {
         title: title || 'Settings',
         focus: 0, open: null, sub: 0,        // open: the setting whose values are listed
         controller: false,                  // the controller was used: show where it is
+        child: null,                        // an extra row's own sheet, shown in the settings' place
         rows() {
             if (this.open) {
                 const cur = settings.get(this.open.key);
@@ -118,9 +123,18 @@ function listSheet(settings, title, opts) {
             }
             return schema.map((s) => (s.type === 'bool'
                 ? { label: s.label, kind: 'toggle', on: !!settings.get(s.key) }
-                : { label: s.label, value: settings.display(s.key), kind: values(s) ? 'more' : null }));
+                : { label: s.label, value: settings.display(s.key), kind: values(s) ? 'more' : null }))
+                .concat(extra().map((x) => ({ label: x.label, value: x.value, kind: 'more' })));
+        },
+        /** what the child sheet's press / back / tap returned: its 'close' brings the settings back */
+        fromChild(res) {
+            return Promise.resolve(res).then((v) => { if (v === 'close') this.child = null; return null; });
         },
         draw(r, t) {
+            // (a child that fails to draw is dropped, and the error goes to display.js's log: the settings come back)
+            if (this.child) {
+                try { return (this.child.draw(r, t) || []).map((q) => Object.assign({}, q, { act: () => this.fromChild(q.act && q.act()) })); } catch (e) { this.child = null; throw e; }
+            }
             r.clear(t.bg);
             const rows = this.rows();
             // the header's tab names the sheet; a value list names its setting here
@@ -138,20 +152,23 @@ function listSheet(settings, title, opts) {
         },
         key() { return this.open ? 'v_' + this.open.key : 'settings'; },
         /** the controller is on Done / Back: pushed up from here it goes to the header's tabs */
-        top() { return (this.open ? this.sub : this.focus) === -1; },
+        top() { if (this.child) return this.child.top ? this.child.top() : false; return (this.open ? this.sub : this.focus) === -1; },
         /** touch: the list moved by dy (px, + = further down the list) while the finger is on it */
         scroll(dy) {
+            if (this.child) { if (this.child.scroll) this.child.scroll(dy); return; }
             const st = list.scroll[this.key()];
             if (st) { st.y += dy; st.drag = true; }
         },
-        release() { const st = list.scroll[this.key()]; if (st) st.drag = false; },
+        release() { if (this.child) { if (this.child.release) this.child.release(); return; } const st = list.scroll[this.key()]; if (st) st.drag = false; },
         move(d) {
+            if (this.child) { this.child.move(d); return; }
             this.controller = true;
             const n = this.rows().length;
             if (this.open) this.sub = Math.max(-1, Math.min(n - 1, this.sub + d));
             else this.focus = Math.max(-1, Math.min(n - 1, this.focus + d));
         },
         press() {
+            if (this.child) return this.fromChild(this.child.press());
             this.controller = true;
             if ((this.open ? this.sub : this.focus) === -1) { const r = this.back(); if (this.open === null) this.focus = Math.max(0, this.focus); return r; }
             return this.choose();
@@ -164,7 +181,11 @@ function listSheet(settings, title, opts) {
                 return null;
             }
             const s = schema[this.focus];
-            if (!s) return null;
+            if (!s) {
+                const x = extra()[this.focus - schema.length], c = x && x.open && x.open();
+                if (c) this.child = c;
+                return null;
+            }
             if (s.type === 'bool') settings.set(s.key, !settings.get(s.key));
             else if (values(s)) {
                 this.open = s;
@@ -173,6 +194,7 @@ function listSheet(settings, title, opts) {
             return null;
         },
         back() {
+            if (this.child) return this.fromChild(this.child.back());
             if (this.open) { this.open = null; return null; }
             return 'close';
         },
