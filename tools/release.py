@@ -12,8 +12,9 @@ release. For a private repository, list the assets' API URLs instead (docs/PUBLI
 import argparse, gzip, hashlib, io, json, os, re, shutil, sys, tarfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-REPO = 'my-little-garret/mytube'
-APP = 'driveview'
+REPO = 'my-little-garret/bmwapps'
+APP = 'driveview'          # the app's id (installed on the car under it)
+APP_DIR = 'mytube'         # its folder in apps/
 TOOLS = ('driveview-d',)
 
 
@@ -57,7 +58,7 @@ def main():
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out)
 
-    app = json.load(open(os.path.join(ROOT, 'apps', APP, 'app.json')))
+    app = json.load(open(os.path.join(ROOT, 'apps', APP_DIR, 'app.json')))
     tools = {t: json.load(open(os.path.join(ROOT, 'native', t, 'component.json'))) for t in TOOLS}
     # ytd.js BUILT: a head unit clock before it skips the certificate dates, so a day still ahead would do that on a
     # car whose clock is right
@@ -78,7 +79,7 @@ def main():
             sys.exit('release.py: %s missing (cd native/%s && ./build.sh)' % (kit, t))
         shutil.copy(kit, out)
     icon = APP + '.png'
-    shutil.copy(os.path.join(ROOT, 'apps', APP, 'icon.png'), os.path.join(out, icon))
+    shutil.copy(os.path.join(ROOT, 'apps', APP_DIR, 'icon.png'), os.path.join(out, icon))
     assert os.path.getsize(os.path.join(out, icon)) <= 128 * 1024
 
     comps = [{

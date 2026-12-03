@@ -4,7 +4,7 @@
     {
       "id": "driveview",
       "kind": "app",
-      "path": "apps/driveview",
+      "path": "apps/mytube",
       "mguHmi": ["ID7"],
       "uninstallable": true,
       "requires": {

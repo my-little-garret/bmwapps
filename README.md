@@ -1,11 +1,25 @@
-# MyTube · 마이튜브
+# BMW Apps
 
-BMW iDrive 7(MGU, ID7)에서 휴대폰 테더링으로 유튜브를 보는 앱입니다. iDrive 컨트롤러와 터치로 홈, 검색, 구독, 나중에 볼 동영상, 재생목록을 탐색할 수 있습니다. 기본 표시 언어는 한국어, 기본 화질은 480p입니다. 주행 중에는 기본 설정에서 영상 표시가 꺼집니다.
+BMW iDrive 7(MGU, ID7)용 앱을 한곳에 모은 MGU Store 소스입니다. 차량에 소스 **`my-little-garret/bmwapps`** 하나만 등록하면 아래 앱을 각각 따로 설치·업데이트할 수 있습니다. 앱 하나를 설치해도 다른 앱은 내려받지 않습니다.
+
+| 폴더 | 앱 | 상태 |
+|---|---|---|
+| [`apps/mytube`](apps/mytube) | **마이튜브** — 유튜브 영상 앱 (재생 서비스: [`native/driveview-d`](native/driveview-d)) | 공개 |
+| [`apps/id8cluster`](apps/id8cluster) | 계기판 앱 | 준비 중 (Store에 표시되지 않음) |
+| [`apps/hud`](apps/hud) | 헤드업 디스플레이 앱 | 준비 중 (Store에 표시되지 않음) |
+
+화면 그리기, 한국어 글꼴, 설정 화면, QR 로그 같은 공용 코드는 [`kit/`](kit)에 있고 모든 앱이 함께 씁니다. 차량 쪽 서비스와 디코더는 [`native/`](native)에 있습니다.
+
+> **이미 `my-little-garret/mytube`로 등록한 차량은 소스를 그대로 두세요.** 저장소 이름이 바뀌어도 GitHub가 이전 주소를 새 저장소로 연결하므로 기존 소스로 계속 업데이트됩니다. MGU Store는 앱을 설치한 소스로만 업데이트합니다. 새 주소를 따로 추가하면 그쪽의 마이튜브는 "이미 설치됨"으로 막히고, 기존 소스를 지우면 마이튜브를 업데이트할 소스가 없어집니다.
+
+# 마이튜브 · MyTube
+
+BMW iDrive 7(MGU, ID7)에서 휴대폰 테더링으로 유튜브를 보는 앱입니다. iDrive 컨트롤러와 터치로 홈, 검색, 구독, 나중에 볼 동영상, 재생목록을 탐색할 수 있습니다. 기본 표시 언어는 한국어, 기본 화질은 480p입니다. 주행 중에는 기본 설정에서 영상 표시가 꺼집니다. 차량에 설치되는 앱 ID는 이전과 같은 `driveview`입니다.
 
 ## 차량에서 설치
 
 1. 차량을 휴대폰 핫스팟에 연결합니다.
-2. **MGU Store → Settings → Add source**에 `my-little-garret/mytube`를 입력하고 **main** 브랜치를 선택합니다.
+2. **MGU Store → Settings → Add source**에 `my-little-garret/bmwapps`를 입력하고 **main** 브랜치를 선택합니다. 이전 주소 `my-little-garret/mytube`로 이미 등록한 차량은 그대로 두세요.
 3. 해당 소스에서 **MyTube / 마이튜브**를 설치합니다. 차량이 소스를 받아 앱을 빌드하고 함께 제공되는 재생 서비스를 설치합니다.
 4. 스토어에 **재시작 대기**가 표시되면 iDrive 화면을 재시작한 뒤 마이튜브를 엽니다.
 
@@ -15,7 +29,7 @@ RideTube와 MyTube는 차량 미디어 자원과 영상 공유 메모리 경로�
 
 ### 설치 안내가 표시될 때
 
-홈에서 재생 서비스에 연결하지 못하면 `my-little-garret/mytube`에서 `driveview-d`를 설치하거나 업데이트하라고 안내합니다. **상태 확인**은 런타임 또는 컨트롤러에 문제가 있을 때 도구와 설치 소스를 보여 줍니다. 영상 출력에 GPU 렌더러가 필요할 때는 재생 화면에서 `mgu-render`를 안내합니다.
+홈에서 재생 서비스에 연결하지 못하면 `my-little-garret/bmwapps`에서 `driveview-d`를 설치하거나 업데이트하라고 안내합니다. **상태 확인**은 런타임 또는 컨트롤러에 문제가 있을 때 도구와 설치 소스를 보여 줍니다. 영상 출력에 GPU 렌더러가 필요할 때는 재생 화면에서 `mgu-render`를 안내합니다.
 
 [재생 서비스가 연결되지 않았을 때의 한국어 화면](docs/previews/dependency-ko.png)
 

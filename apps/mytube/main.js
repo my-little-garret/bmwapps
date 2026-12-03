@@ -101,7 +101,7 @@ const NAMES = { home: 'Home', subs: 'Subscriptions', wl: 'Watch later', pl: 'Pla
 const FEED_MS = 15000;                                   // a feed with no answer by then is an error on screen
 const SIGNIN_URL = 'https://www.google.com/device';
 const TOOL_SOURCES = {
-    'driveview-d': 'my-little-garret/mytube',
+    'driveview-d': 'my-little-garret/bmwapps',
     'mgu-python': 'robertnisipeanu/mgu-store',
     'mgu-render': 'robertnisipeanu/mgu-store',
     'mgu-inputgate': 'cauliflowermossgrape/idrive7-apps',

@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""MGU App Kit build: apps/<id>/app.json + main.js  ->  installable app.
+"""MGU App Kit build: apps/<folder>/app.json + main.js  ->  installable app.
 
     python3 kit/tools/build.py            # build every app in apps/
-    python3 kit/tools/build.py car_vitals # just one
+    python3 kit/tools/build.py car_vitals # just one, by its id
+
+An app's folder may be named other than its id (apps/mytube holds the app whose id is driveview, the id the car
+has it installed under): the folder is the one whose app.json names the id, else apps/<id>.
 
 Produces in dist/:
     <id>@<ver>.mgu   install bundle for deploy/mgu-app-install.sh (VM and car)
@@ -25,6 +28,20 @@ KIT = os.path.join(ROOT, 'kit')
 APPS = os.path.join(ROOT, 'apps')
 DIST = os.path.join(ROOT, 'dist')
 SDK = os.path.join(ROOT, 'oap-sdk')
+
+
+def app_dir(app_id):
+    """The folder of the app whose app.json names app_id: apps/<id>, else the apps/ folder whose manifest says so."""
+    own = os.path.join(APPS, app_id)
+    if os.path.isfile(os.path.join(own, 'app.json')):
+        return own
+    for d in sorted(os.listdir(APPS)):
+        f = os.path.join(APPS, d, 'app.json')
+        if os.path.isfile(f) and json.load(open(f, encoding='utf-8')).get('id') == app_id:
+            return os.path.join(APPS, d)
+    raise SystemExit('no app %s in apps/ (no app.json names it)' % app_id)
+
+
 NS = uuid.UUID('6b1d3a52-8f0e-4c4b-9a77-0d0c4d4e5f10')
 
 LANGS = ['ar_AE', 'cs_CZ', 'da_DK', 'de_DE', 'el_GR', 'en_GB', 'en_US', 'es_ES', 'fi_FI', 'fr_FR', 'he_IL',
@@ -336,7 +353,7 @@ def manifest_for(spec):
 
 
 def make_icon(spec, out):
-    src = os.path.join(APPS, spec['id'], 'icon.png')
+    src = os.path.join(app_dir(spec['id']), 'icon.png')
     if os.path.exists(src):
         shutil.copy(src, out)
         return
@@ -393,7 +410,7 @@ def build_start_widget(spec, app_id, icon_src, out):
 def build(app_id, language='en', preview_only=False):
     if not preview_only and not all(os.path.isfile(os.path.join(SDK, f)) for f in ('index.js', 'package.json')):
         raise SystemExit('BMW oap-sdk required. MGU Store supplies it during a branch install. Use --preview-only for an offline preview.')
-    spec = json.load(open(os.path.join(APPS, app_id, 'app.json'), encoding='utf-8'))
+    spec = json.load(open(os.path.join(app_dir(app_id), 'app.json'), encoding='utf-8'))
     spec = localize_spec(spec, language)
     spec.setdefault('id', app_id)
     ver = spec['version']
@@ -438,7 +455,7 @@ def build(app_id, language='en', preview_only=False):
     json.dump({'rhmiLoadingEnabled': True, 'entryPointLoadingEnabled': True, 'settings': {app_id: spec.get('config', {})}},
               open(os.path.join(src, 'config', 'base.json'), 'w', encoding='utf-8', newline='\n'), indent=2)
     # app code
-    adir = os.path.join(APPS, app_id)
+    adir = app_dir(app_id)
     fetch_assets(adir, spec.get('assets', []))
     for f in os.listdir(adir):
         if f.endswith('.js'):
@@ -605,7 +622,8 @@ def main():
     parser.add_argument('--preview-only', action='store_true', help='stage a host preview without BMW SDK or installable archives')
     parser.add_argument('apps', nargs='*')
     args = parser.parse_args()
-    ids = args.apps or sorted(d for d in os.listdir(APPS) if os.path.exists(os.path.join(APPS, d, 'app.json')))
+    ids = args.apps or sorted(json.load(open(os.path.join(APPS, d, 'app.json'), encoding='utf-8')).get('id', d)
+                              for d in os.listdir(APPS) if os.path.exists(os.path.join(APPS, d, 'app.json')))
     for i in ids:
         build(i, args.language, preview_only=args.preview_only)
 

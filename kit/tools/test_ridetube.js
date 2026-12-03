@@ -1,6 +1,6 @@
 'use strict';
 
-// MyTube (apps/driveview): the control-socket client and the playback state against a fake driveview-d daemon on a
+// MyTube (apps/mytube): the control-socket client and the playback state against a fake driveview-d daemon on a
 // temporary Unix socket; then, when dist/driveview is built, one results and one player frame through the stubbed
 // head unit into a renderer stream (pictures as message 10, the video as 13 + op 19), the feed tabs, the sign-in
 // page and signing out; where the kit runs the screen: the rail and the bar, Home's shelves (arrows, the controller
@@ -12,7 +12,7 @@ const fs = require('fs');
 const net = require('net');
 const os = require('os');
 const path = require('path');
-const { Ctl, Model, clock, followStoreProxy, driveLock } = require('../../apps/driveview/yt');
+const { Ctl, Model, clock, followStoreProxy, driveLock } = require('../../apps/mytube/yt');
 
 const quiet = { info() {}, warn() {}, error(m, e) { throw e || new Error(m); } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -378,7 +378,7 @@ async function appFrames() {
     const stage = path.join(__dirname, '..', '..', 'dist', 'driveview');
     if (!fs.existsSync(path.join(stage, 'source', 'javascript', 'app.js'))) { console.log('skip app frames (python3 kit/tools/build.py driveview first)'); return; }
     // What's new (news.js): after an update to a new series, never at a first install, once; every note in every catalog
-    { const news = require('../../apps/driveview/news');
+    { const news = require('../../apps/mytube/news');
       assert.deepStrictEqual(news.due(undefined, false, '0.5.0'), { show: null, seen: '0.5' }, 'first install: nothing new');
       assert.deepStrictEqual(news.due(undefined, true, '0.5.0'), { show: '0.5', seen: '0.5' }, 'an update from before (saved settings): the notes');
       assert.deepStrictEqual(news.due('0.4', true, '0.5.2'), { show: '0.5', seen: '0.5' }, '0.4 -> 0.5: the notes');
@@ -387,7 +387,7 @@ async function appFrames() {
       assert.deepStrictEqual(news.due(undefined, false, '0.6.0'), { show: null, seen: '0.6' }, 'first install of 0.6: nothing new');
       assert.deepStrictEqual(news.due('0.6', true, '0.6.1'), { show: null, seen: '0.6' }, 'within 0.6: once only');
       assert.deepStrictEqual(news.due('0.7', true, '0.8.0'), { show: null, seen: '0.8' }, 'a series without notes: nothing');
-      const appV = require('../../apps/driveview/app.json').version;
+      const appV = require('../../apps/mytube/app.json').version;
       assert.deepStrictEqual(news.due(undefined, false, appV), { show: null, seen: news.series(appV) }, 'MyTube first install has no update notes');
       const keys = [news.TITLE].concat(...Object.values(news.NOTES));
       fs.readdirSync(path.join(__dirname, '..', 'runtime', 'locales')).forEach((f) => {
@@ -439,7 +439,7 @@ async function appFrames() {
     hu.start();
     await until(() => d.cmds('auth_status').length, 3000, 'app connects and asks for the account');
     await until(() => d.cmds('hello').length, 3000, 'hello on connect');
-    assert.deepStrictEqual(d.cmds('hello')[0], { cmd: 'hello', app: require('../../apps/driveview/app.json').version, lang: 'ko', region: 'GB' }, 'Korean by default and the car region');
+    assert.deepStrictEqual(d.cmds('hello')[0], { cmd: 'hello', app: require('../../apps/mytube/app.json').version, lang: 'ko', region: 'GB' }, 'Korean by default and the car region');
     assert.strictEqual(hu.settings.get('quality'), '480', 'tethering default');
     hu.settings.set('language', 'en');
     hu.settings.set('quality', 'auto');
@@ -1377,7 +1377,7 @@ async function appFrames() {
     {
         const ASK = 'Send MyTube\'s recent logs to the developer?', tgt = (k) => disp.pageTargets.find((x) => x.key === k);
         const sends = () => d.cmds('send_logs').length;
-        const APP = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'apps', 'driveview', 'app.json'), 'utf8')).version;
+        const APP = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'apps', 'mytube', 'app.json'), 'utf8')).version;
         // MyTube only presents reporting when the service has a relay explicitly configured.
         d.send({ ev: 'hello', service: '0.1.0', caps: ['logs'] });
         await sleep(50);
@@ -1995,7 +1995,7 @@ async function wp9Hmi({ d, hu, disp }) {
 async function wp7Frames(x) {
     const { hu, d, disp, drawn, texts, file, hmiLang, speed } = x;
     const tgt = (k) => disp.pageTargets.find((t) => t.key === k);
-    const set = hu.ctx.settings, ver = require('../../apps/driveview/app.json').version;
+    const set = hu.ctx.settings, ver = require('../../apps/mytube/app.json').version;
     speed(0);
     d.send({ ev: 'hello', service: '0.5.0', caps: ['health', 'related', 'hist', 'remote', 'logs'] });
     d.send({ ev: 'state', state: 'idle' });
@@ -2112,7 +2112,7 @@ function zhGlyphs() {
 }
 Promise.resolve().then(zhGlyphs).then(clientAndModel).then(helloCaps).then(wp5Model).then(wp10Unit).then(appFrames).then(logsModel).then(channelSearch).then(extrasModel).then(() => process.exit(0), (e) => { console.error('FAIL', e); process.exit(1); });
 
-// ======== WP10 Search page (apps/driveview/search.js): the rail's Search, Type a search (parked only), the
+// ======== WP10 Search page (apps/mytube/search.js): the rail's Search, Type a search (parked only), the
 // recent searches (10, newest first, in the settings), Clear, Menu, then the results
 function wp10Unit() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yt-search-')), legacy = path.join(dir, 'recent.json');
@@ -2121,7 +2121,7 @@ function wp10Unit() {
     const model = { q: null, searching: false, searchError: null, results: [] };
     let moving = false, typed = 0, ran = [], flashed = [], changed = 0;
     const id = (s) => s, X = () => {};
-    const page = require('../../apps/driveview/search')({ settings, legacy, model, t: id, whole: id, message: (k, v) => k.replace(/\{(\w+)\}/g, (_, n) => v[n]),
+    const page = require('../../apps/mytube/search')({ settings, legacy, model, t: id, whole: id, message: (k, v) => k.replace(/\{(\w+)\}/g, (_, n) => v[n]),
         moving: () => moving, type: () => typed++, run: (q) => ran.push(q), menu: () => ran.push('MENU'), flash: (s) => flashed.push(s), changed: () => changed++, glyphs: () => ({ KEYS: X, ALL: X, X }) });
     assert.deepStrictEqual([page.list(), store.recent], [['old one', 'old two'], ['old one', 'old two']], '0.4\'s recent.json taken over once (bad rows dropped), into the settings');
     const ids = () => page.sections((x) => x)[0].items.map((r) => r.id);
@@ -2156,7 +2156,7 @@ function wp10Unit() {
     assert.deepStrictEqual([second().title, second().items, second().grid], ['Results for “cats”', [{ id: 'a' }], true]);
     // a later start reads the settings, not the old file
     fs.writeFileSync(legacy, JSON.stringify(['stale']));
-    const again = require('../../apps/driveview/search')({ settings, legacy, model, t: id });
+    const again = require('../../apps/mytube/search')({ settings, legacy, model, t: id });
     assert.deepStrictEqual(again.list(), store.recent, 'the settings win over recent.json');
     console.log('ok   WP10 search page model: recent.json taken over, 10 newest first, Clear, typing parked only, the results row');
 }

@@ -1,3 +1,11 @@
+# MyTube 0.1.9 · 재생 서비스 0.1.5
+
+- 저장소를 여러 앱을 담는 **BMW Apps**(`my-little-garret/bmwapps`)로 바꿨습니다. 마이튜브 앱 폴더를 `apps/driveview`에서 `apps/mytube`로 옮겼고, 앞으로 만들 앱의 자리로 `apps/id8cluster`(계기판)와 `apps/hud`(헤드업 디스플레이)를 만들었습니다. 두 앱은 아직 코드가 없어 Store에 표시되지 않습니다.
+- 차량에 설치되는 앱 ID(`driveview`)와 재생 서비스 ID(`driveview-d`)는 그대로입니다. 기존 설치는 그대로 업데이트되고 설정과 로그인도 유지됩니다.
+- 빌드 스크립트(`kit/tools/build.py`)가 앱 ID와 이름이 다른 폴더도 찾습니다(`app.json`의 `id`로 찾음).
+- 재생 서비스가 연결되지 않을 때 안내하는 설치 소스를 `my-little-garret/bmwapps`로 바꿨습니다.
+- 재생 서비스는 바뀌지 않았습니다(0.1.5 그대로).
+
 # MyTube 0.1.8 · 재생 서비스 0.1.5
 
 - 설정 화면의 한국어 문구를 이해하기 쉽게 바꿨습니다. **SponsorBlock**은 **영상 속 광고(YouTube 광고 아님)**로 표시합니다(예: "영상 속 광고(YouTube 광고 아님): 협찬"). 재생 중 건너뛰기 버튼의 "스폰서"는 "협찬 광고"로 바꿨습니다.
