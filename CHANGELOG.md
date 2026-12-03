@@ -4,6 +4,7 @@
 - 차량에 설치되는 앱 ID(`driveview`)와 재생 서비스 ID(`driveview-d`)는 그대로입니다. 기존 설치는 그대로 업데이트되고 설정과 로그인도 유지됩니다.
 - 빌드 스크립트(`kit/tools/build.py`)가 앱 ID와 이름이 다른 폴더도 찾습니다(`app.json`의 `id`로 찾음).
 - 재생 서비스가 연결되지 않을 때 안내하는 설치 소스를 `my-little-garret/bmwapps`로 바꿨습니다.
+- GitHub 저장소 이름을 `my-little-garret/bmwapps`로 바꿨습니다. 이전 주소로 등록한 차량은 GitHub 로그인을 하지 않았다면 그대로 업데이트됩니다. MGU Store에 GitHub 로그인을 했다면 이전 소스를 지우고 새 주소를 추가해야 합니다(README 안내).
 - 재생 서비스는 바뀌지 않았습니다(0.1.5 그대로).
 
 # MyTube 0.1.8 · 재생 서비스 0.1.5
