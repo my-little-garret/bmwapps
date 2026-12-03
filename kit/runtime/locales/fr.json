@@ -1,4 +1,9 @@
 {
+  "Screen split": "Écran partagé",
+  "Map | Video": "Carte | Vidéo",
+  "Video | Map": "Vidéo | Carte",
+  "Waiting for the CarPlay map": "En attente de la carte CarPlay",
+  "Enable Video while driving first": "Activez d’abord la vidéo en roulant",
   "MyTube search": "Recherche MyTube",
   "Video in the car: an unofficial client for YouTube. Your Home, Subscriptions, Watch later, History and playlists (signed in on the car), search, channels and chapters; the sound through the car's media player, the picture only while parked (a podcast view while driving). Needs the driveview-d tool.": "Vidéo en voiture : un client non officiel pour YouTube. Votre Accueil, Abonnements, À regarder plus tard, Historique et playlists (connecté dans la voiture), recherche, chaînes et chapitres ; le son par le lecteur multimédia, l'image seulement à l'arrêt (vue podcast en roulant). Requiert l'outil driveview-d.",
   "Play": "Lire",

@@ -377,11 +377,14 @@ function rideTubeStrings() {
     const spec = JSON.parse(read('apps/mytube/app.json'));
     add(spec.title);
     for (const sc of spec.screens) { if (sc.title) add(sc.title); (sc.buttons || []).forEach((b) => add(b[1])); (sc.items || []).forEach((it) => it[2] && add(it[2])); }
-    for (const s of spec.settings) { add(s.label); (s.options || []).forEach((o) => { if (s.key !== 'language') add(o[1]); }); }
+    for (const s of spec.settings) { add(s.label); if (s.disabledHint) add(s.disabledHint); (s.options || []).forEach((o) => { if (s.key !== 'language') add(o[1]); }); }
     // the kit's drawn settings sheet
     ['Settings', 'Done', 'Back', 'Version'].forEach(add);
     return [...out];
 }
+// Plural forms are joined without spaces. Layout labels use a spaced, visible divider.
+const pluralKey = (key) => /\S\|\S/.test(key);
+const forms = (key, value) => pluralKey(key) ? value.split('|') : [value];
 const RT_SOURCES = ['apps/mytube/main.js', 'apps/mytube/health.js', 'apps/mytube/search.js', 'apps/mytube/remote.js', 'apps/mytube/yt.js', 'apps/mytube/news.js', 'apps/mytube/app.json', 'kit/runtime/sheet.js', 'kit/runtime/qrlog.js']
     .map((f) => fs.readFileSync(path.join(__dirname, '..', '..', f), 'utf8')).join('\n').replace(/\\(['"])/g, '$1');
 const RU = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'runtime', 'locales', 'ru.json'), 'utf8'));
@@ -411,14 +414,14 @@ test('ru plurals: one, few, many (11-14 many), the catalog\'s three forms; Engli
 });
 
 test('ru.json: every key is in the source, every string MyTube translates has a row, plural rows have three forms', () => {
-    const gone = Object.keys(RU).filter((k) => k.split('|').some((part) => RT_SOURCES.indexOf(part) < 0));
+    const gone = Object.keys(RU).filter((k) => forms(k, k).some((part) => RT_SOURCES.indexOf(part) < 0));
     assert.deepStrictEqual(gone, [], 'keys no source has');
     const missing = rideTubeStrings().filter((s) => !BRAND.test(s) && !Object.prototype.hasOwnProperty.call(RU, s));
     assert.deepStrictEqual(missing, [], 'strings without a Russian row');
-    Object.keys(RU).filter((k) => k.indexOf('|') >= 0).forEach((k) => assert.strictEqual(RU[k].split('|').length, 3, k));
+    Object.keys(RU).filter(pluralKey).forEach((k) => assert.strictEqual(RU[k].split('|').length, 3, k));
     Object.keys(RU).forEach((k) => {
         const ph = (s) => (s.match(/\{\w+\}/g) || []).sort().join();
-        RU[k].split('|').forEach((v) => assert.strictEqual(ph(v), ph(k.split('|')[0]), 'the same {placeholders}: ' + k));
+        forms(k, RU[k]).forEach((v) => assert.strictEqual(ph(v), ph(forms(k, k)[0]), 'the same {placeholders}: ' + k));
         assert.ok(/[\u0400-\u04ff]/.test(RU[k]), 'Russian: ' + k);
     });
 });
@@ -446,15 +449,15 @@ test('every catalog is offered in the Language setting', () => {
 });
 LATIN.forEach((tag) => test(tag + '.json: complete, the same placeholders, two plural forms, every letter drawn', () => {
     const cat = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'runtime', 'locales', tag + '.json'), 'utf8'));
-    const gone = Object.keys(cat).filter((k) => k.split('|').some((part) => RT_SOURCES.indexOf(part) < 0));
+    const gone = Object.keys(cat).filter((k) => forms(k, k).some((part) => RT_SOURCES.indexOf(part) < 0));
     assert.deepStrictEqual(gone, [], 'keys no source has');
     const missing = rideTubeStrings().filter((x) => !BRAND.test(x) && !Object.prototype.hasOwnProperty.call(cat, x));
     assert.deepStrictEqual(missing, [], 'strings without a row');
     const ph = (x) => (x.match(/\{\w+\}/g) || []).sort().join();
     Object.keys(cat).forEach((k) => {
         assert.ok(typeof cat[k] === 'string' && cat[k].trim(), 'a value: ' + k);
-        if (k.indexOf('|') >= 0) assert.strictEqual(cat[k].split('|').length, 2, k);
-        cat[k].split('|').forEach((v) => assert.strictEqual(ph(v), ph(k.split('|')[0]), 'the same {placeholders}: ' + k));
+        if (pluralKey(k)) assert.strictEqual(cat[k].split('|').length, 2, k);
+        forms(k, cat[k]).forEach((v) => assert.strictEqual(ph(v), ph(forms(k, k)[0]), 'the same {placeholders}: ' + k));
     });
     assert.ok(Object.keys(cat).filter((k) => cat[k] !== k).length > Object.keys(cat).length * 0.8, 'mostly translated');
     const fonts = require('../runtime/fonts'), text = Object.values(cat).join('');
@@ -469,15 +472,15 @@ LATIN.forEach((tag) => test(tag + '.json: complete, the same placeholders, two p
 // (kit/localization/fonts/korean.json: Noto Sans CJK KR, the 2,350 KS X 1001 syllables), which fonts.get picks for Hangul
 const KO = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'runtime', 'locales', 'ko.json'), 'utf8'));
 test('ko.json: complete, the same placeholders, one plural form, Korean', () => {
-    const gone = Object.keys(KO).filter((k) => k.split('|').some((part) => RT_SOURCES.indexOf(part) < 0));
+    const gone = Object.keys(KO).filter((k) => forms(k, k).some((part) => RT_SOURCES.indexOf(part) < 0));
     assert.deepStrictEqual(gone, [], 'keys no source has');
     const missing = rideTubeStrings().filter((x) => !BRAND.test(x) && !Object.prototype.hasOwnProperty.call(KO, x));
     assert.deepStrictEqual(missing, [], 'strings without a Korean row');
     const ph = (x) => (x.match(/\{\w+\}/g) || []).sort().join();
     Object.keys(KO).forEach((k) => {
         assert.ok(typeof KO[k] === 'string' && KO[k].trim(), 'a value: ' + k);
-        assert.ok(KO[k].indexOf('|') < 0, 'one form: ' + k);
-        assert.strictEqual(ph(KO[k]), ph(k.split('|')[0]), 'the same {placeholders}: ' + k);
+        if (pluralKey(k)) assert.ok(KO[k].indexOf('|') < 0, 'one form: ' + k);
+        assert.strictEqual(ph(KO[k]), ph(forms(k, k)[0]), 'the same {placeholders}: ' + k);
     });
     assert.ok(Object.keys(KO).filter((k) => /[\uac00-\ud7a3]/.test(KO[k])).length > Object.keys(KO).length * 0.9, 'mostly Korean');
 });

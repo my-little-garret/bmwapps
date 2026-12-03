@@ -2,7 +2,7 @@
   "id": "driveview",
   "title": "MyTube",
   "description": "Video in the car: an unofficial client for YouTube. Your Home, Subscriptions, Watch later, History and playlists (signed in on the car), search, channels and chapters; the sound through the car's media player, the picture only while parked (a podcast view while driving). Needs the driveview-d tool.",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "license": "GPL-3.0-or-later",
   "vendor": "custom",
   "loggingId": "OADV",
@@ -196,6 +196,25 @@
   ],
   "settings": [
     {
+      "key": "video_driving",
+      "label": "Video while driving - at your own risk, only for a car coded for video in motion (passengers); takes effect once parked",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "key": "screen_split",
+      "label": "Screen split",
+      "enabledWhen": ["video_driving", "video_driving_agreed"],
+      "disabledHint": "Enable Video while driving first",
+      "type": "choice",
+      "default": "off",
+      "options": [
+        ["off", "Off"],
+        ["map-left", "Map | Video"],
+        ["map-right", "Video | Map"]
+      ]
+    },
+    {
       "key": "language",
       "label": "Language",
       "type": "choice",
@@ -283,23 +302,6 @@
       "label": "Repeat: play the video again when it ends",
       "type": "bool",
       "default": false
-    },
-    {
-      "key": "video_driving",
-      "label": "Video while driving - at your own risk, only for a car coded for video in motion (passengers); takes effect once parked",
-      "type": "bool",
-      "default": false
-    },
-    {
-      "key": "screen_split",
-      "label": "Screen split",
-      "type": "choice",
-      "default": "off",
-      "options": [
-        ["off", "Off"],
-        ["map-left", "Map | Video"],
-        ["map-right", "Video | Map"]
-      ]
     },
     {
       "key": "members",

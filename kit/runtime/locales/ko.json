@@ -190,6 +190,7 @@
   "{count} check failed|{count} checks failed": "점검 {count}개 실패",
   "{count} video hidden: members-only (Settings) or a hidden channel|{count} videos hidden: members-only (Settings) or a hidden channel": "동영상 {count}개 숨김: 회원 전용(설정) 또는 숨긴 채널",
   "Video while driving is only for passengers, in a car coded for video in motion. The driver must never watch it. Follow the law where you drive. You use this setting at your own risk: the authors of MyTube are not responsible for any misuse, accident, fine or damage.": "주행 중 동영상은 주행 중 동영상이 코딩된 차에서 동승자만 보기 위한 것입니다. 운전자는 절대 보면 안 됩니다. 운전하는 곳의 법을 지키세요. 이 설정은 사용자 책임으로 씁니다: MyTube 제작자는 오용, 사고, 벌금, 손해에 책임지지 않습니다.",
+  "Enable Video while driving first": "주행 중 동영상을 먼저 켜세요",
   "Screen split": "화면 분할",
   "Map | Video": "지도 | 영상",
   "Video | Map": "영상 | 지도",

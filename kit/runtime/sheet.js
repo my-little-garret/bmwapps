@@ -85,7 +85,7 @@ function list(r, t, key, rows, focus, y0, controller) {
         }
         const vw = row.value != null ? Math.min(560, r.textWidth(String(row.value), 26)) : 0;
         if (row.value != null) r.text(fit(r, row.value, 26, 560), right, cy + 9, 26, row.on && row.kind === 'radio' ? t.text : t.dim, { align: 'right' });
-        r.text(fit(r, row.label, 28, right - vw - 40 - (x + 28)), x + 28, cy + 10, 28, t.text);
+        r.text(fit(r, row.label, 28, right - vw - 40 - (x + 28)), x + 28, cy + 10, 28, row.disabled ? t.dim : t.text);
         rects.push({ i, x, y: Math.max(y, y0), w, h: Math.min(y + ROW_H, bottom) - Math.max(y, y0) });
     });
     r.noclip();
@@ -110,6 +110,7 @@ function values(s) {
 function listSheet(settings, title, opts) {
     const version = opts && opts.version;
     const schema = settings.schema.filter((s) => !s.hidden);
+    const locked = (s) => s.enabledWhen && !settings.enabled(s.key);
     const extra = () => { try { const x = opts && opts.extra; return (typeof x === 'function' ? x() : x) || []; } catch (e) { return []; } };
     const sh = {
         title: title || 'Settings',
@@ -117,11 +118,12 @@ function listSheet(settings, title, opts) {
         controller: false,                  // the controller was used: show where it is
         child: null,                        // an extra row's own sheet, shown in the settings' place
         rows() {
+            if (this.open && locked(this.open)) this.open = null;
             if (this.open) {
                 const cur = settings.get(this.open.key);
                 return values(this.open).map((v) => ({ label: v[1], kind: 'radio', on: v[0] === cur }));
             }
-            return schema.map((s) => (s.type === 'bool'
+            return schema.map((s) => (locked(s) ? { label: s.label, value: s.disabledHint, disabled: true } : s.type === 'bool'
                 ? { label: s.label, kind: 'toggle', on: !!settings.get(s.key) }
                 : { label: s.label, value: settings.display(s.key), kind: values(s) ? 'more' : null }))
                 .concat(extra().map((x) => ({ label: x.label, value: x.value, kind: 'more' })));
@@ -147,7 +149,15 @@ function listSheet(settings, title, opts) {
             pill(r, t, bx, by, bw, 46, this.open ? 'Back' : 'Done', this.controller && (this.open ? this.sub : this.focus) === -1);
             targets.push({ x: bx - 10, y: by - 6, w: bw + 20, h: 58, act: () => this.back() });
             const rects = list(r, t, this.key(), rows, this.open ? this.sub : this.focus, TOP + 74, this.controller);
-            rects.forEach((q) => targets.push(Object.assign(q, { act: () => { if (this.open) this.sub = q.i; else this.focus = q.i; return this.choose(); } })));
+            const openAtDraw = this.open;
+            rects.forEach((q) => {
+                if (rows[q.i].disabled) return;
+                targets.push(Object.assign(q, { act: () => {
+                    if (this.open !== openAtDraw) return null;
+                    if (this.open) this.sub = q.i; else this.focus = q.i;
+                    return this.choose();
+                } }));
+            });
             return targets;
         },
         key() { return this.open ? 'v_' + this.open.key : 'settings'; },
@@ -176,7 +186,7 @@ function listSheet(settings, title, opts) {
         choose() {
             if (this.open) {
                 const v = values(this.open)[this.sub];
-                if (v && v[0] !== settings.get(this.open.key)) settings.set(this.open.key, v[0]);
+                if (!locked(this.open) && v && v[0] !== settings.get(this.open.key)) settings.set(this.open.key, v[0]);
                 this.open = null;
                 return null;
             }
@@ -186,6 +196,7 @@ function listSheet(settings, title, opts) {
                 if (c) this.child = c;
                 return null;
             }
+            if (locked(s)) return null;
             if (s.type === 'bool') settings.set(s.key, !settings.get(s.key));
             else if (values(s)) {
                 this.open = s;

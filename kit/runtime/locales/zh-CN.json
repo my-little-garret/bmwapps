@@ -1,4 +1,9 @@
 {
+  "Screen split": "分屏显示",
+  "Map | Video": "地图 | 视频",
+  "Video | Map": "视频 | 地图",
+  "Waiting for the CarPlay map": "正在等待 CarPlay 地图",
+  "Enable Video while driving first": "请先开启行驶中播放视频",
   "MyTube search": "MyTube 搜索",
   "Video in the car: an unofficial client for YouTube. Your Home, Subscriptions, Watch later, History and playlists (signed in on the car), search, channels and chapters; the sound through the car's media player, the picture only while parked (a podcast view while driving). Needs the driveview-d tool.": "ID7 非官方 YouTube 客户端，支持搜索、频道、章节及登录后的首页、订阅、稍后观看、历史记录和播放列表。通过车机播放声音，默认停车时显示画面。需要 driveview-d 服务。",
   "Play": "播放",

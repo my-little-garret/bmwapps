@@ -141,7 +141,16 @@ mgu.run({
             return tag && have.indexOf(tag) >= 0 ? tag : BAKED;
         };
         setLanguage(pickLanguage());
+        // Older releases treated a saved driving toggle as consent. New installations and
+        // interrupted consent screens persist a separate answer before enabling split view.
+        const driving = () => settings.get('video_driving') === true;
+        if (settings.get('video_driving_agreed') === undefined) {
+            settings.set('video_driving_agreed', driving() && settings.get('video_driving_ok') !== false);
+        }
+        if (driving() && !settings.get('video_driving_agreed')) settings.set('video_driving', false);
+        if (!driving() && settings.get('video_driving_agreed')) settings.set('video_driving_agreed', false);
         const splitLayout = () => {
+            if (!settings.enabled('screen_split')) return null;
             const side = settings.get('screen_split');
             return side === 'map-left' || side === 'map-right' ? side : null;
         };
@@ -150,9 +159,8 @@ mgu.run({
         let helloSent = JSON.stringify(hello());
         const parked = Parked.watch(ctx, log, { strict: true });
         const lock = driveLock(settings);   // Video while driving counts only once switched on while parked (yt.js)
-        // the disclaimer (risk page): switched on, the setting counts only once I agree is pressed; already on at start = agreed before
-        let riskAgreed = settings.get('video_driving') === true, riskAsk = false, riskFrom = 'home';
-        const noVideo = () => lock(settings.get('video_driving') === true && riskAgreed, parked.moving());
+        let riskAsk = false, riskFrom = 'home', riskReturn = null;
+        const noVideo = () => lock(driving() && settings.get('video_driving_agreed') === true, parked.moving());
 
         /* ---------- the daemon ---------- */
         const ctl = new Ctl(process.env.MGU_YT_SOCKET || SOCKET, log);
@@ -1070,7 +1078,6 @@ mgu.run({
             }
             cv.arc(x, y, 5, 13, 0, 360, c);
         }];
-        const FIRST = ['video_driving', 'screen_split'];
         // Settings > QR log (0.1.6): the service's log, redacted, with the app's own lines, as QR codes for a phone's camera
         // (kit/qrlog.js; tools/qrlog_decode.py reads the photos). The app's own log alone where the service can't: not
         // running, older than 0.1.5, or no answer in QRLOG_MS (it runs the health check first: up to about 10 s)
@@ -1094,12 +1101,10 @@ mgu.run({
                 refresh: ask,
             });
         }
-        function openSettings() {
-            const order = settings.schema.filter((s) => FIRST.indexOf(s.key) >= 0)
-                .concat(settings.schema.filter((s) => FIRST.indexOf(s.key) < 0));
-            const view = Object.create(settings, { schema: { value: order } });   // the same values, saved and told as before
-            const sh = listSheet(view, null, { version: APP_VERSION, extra: [{ label: 'QR log', value: 'Log codes to photograph', open: openQrLog }] });
+        function openSettings(focusKey) {
+            const sh = listSheet(settings, null, { version: APP_VERSION, extra: [{ label: 'QR log', value: 'Log codes to photograph', open: openQrLog }] });
             sh.settings = true;
+            if (focusKey) sh.focus = Math.max(0, settings.schema.filter((s) => !s.hidden).findIndex((s) => s.key === focusKey));
             if (ctx.sheet && ctx.sheet(sh)) return;
             ui.open('MAIN');
         }
@@ -1581,7 +1586,15 @@ mgu.run({
                 cv.text(whole(label), x, y + 49, 30, key === focusKey ? '#0f0f0f' : '#ffffff', { literal: true, font: 'bold', align: 'center' });
                 cv.target(x - w / 2, y, w, h, () => { fn(); dirty = true; }, key, 38);
             };
-            btn(MID - 180, 'I agree', 'risk:ok', () => { riskAgreed = true; riskAsk = false; log.info('video while driving: agreed'); goBack(riskFrom); }, true);
+            btn(MID - 180, 'I agree', 'risk:ok', () => {
+                riskAsk = false;
+                settings.set('video_driving_agreed', true);
+                log.info('video while driving: agreed');
+                goBack(riskFrom);
+                if (riskReturn === 'sheet') openSettings('screen_split');
+                if (riskReturn === 'menu') ui.open('MAIN');
+                riskReturn = null;
+            }, true);
             btn(MID + 180, 'Cancel', 'risk:cancel', () => goBack(riskFrom));
             return undefined;
         }
@@ -2327,21 +2340,29 @@ mgu.run({
             dirty = true;
         }
         if (settings.onChange) settings.onChange((key) => {
-            if (key === 'screen_split') {
-                model.hi = hello();
-                helloSent = JSON.stringify(model.hi);
-                if (model.connected) ctl.send(Object.assign({cmd: 'hello'}, model.hi));
+            if (key === 'screen_split' || key === 'video_driving' || key === 'video_driving_agreed') {
+                const wantsMap = !!splitLayout();
+                if (model.hi.splitMap !== wantsMap) {
+                    model.hi = hello();
+                    helloSent = JSON.stringify(model.hi);
+                    if (model.connected) ctl.send(Object.assign({ cmd: 'hello' }, model.hi));
+                }
                 sync();
                 dirty = true;
                 kick();
             }
             if (key === 'language') relang();
             if (key !== 'video_driving') return;
-            if (settings.get('video_driving') !== true) { riskAgreed = false; if (mode === 'risk' && riskAsk) { riskAsk = false; goBack(riskFrom); } }
-            else if (!riskAgreed && mode !== 'risk') {
+            if (!driving()) {
+                if (settings.get('video_driving_agreed')) settings.set('video_driving_agreed', false);
+                if (mode === 'risk' && riskAsk) { riskAsk = false; goBack(riskFrom); }
+            } else if (!settings.get('video_driving_agreed') && mode !== 'risk') {
                 // switched on in the settings sheet: the sheet gives way to the disclaimer (I agree), then the page
+                riskReturn = ctx.display && ctx.display.sheet && ctx.display.sheet.settings ? 'sheet'
+                    : ui.isVisible('MAIN') && (!ui.hasFocus || ui.hasFocus('MAIN')) ? 'menu' : null;
                 if (ctx.display && ctx.display.sheet) ctx.display.closeSheet();
                 riskFrom = mode; show('risk');
+                if (riskReturn === 'menu') ui.open('VIEW');
             }
         });
         if (ctx.hmiLanguage) ctx.hmiLanguage(() => relang());   // the country follows the car in every mode

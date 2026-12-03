@@ -672,7 +672,9 @@ async function appFrames() {
         hu.ctx.settings.set('video_driving', false);
         await sleep(300); await hu.loopFn();
         assert.ok(!frame().vrect, 'setting off: no video while driving again');
-        assert.deepStrictEqual(frame().mapRect, [half, 0, pl.w - half, pl.h], 'navigation stays visible when movie is locked');
+        assert.strictEqual(frame().mapRect, null, 'driving off removes the map even while the frame file exists');
+        assert.strictEqual(d.cmds('hello').slice(-1)[0].splitMap, false, 'the receiver stops immediately');
+        assert.strictEqual(hu.ctx.settings.get('screen_split'), 'map-right', 'layout preference retained');
         fs.unlinkSync(mapFile);
         await sleep(350); await hu.loopFn();
         assert.strictEqual(frame().mapRect, null, 'disconnected map removed');
@@ -1702,6 +1704,9 @@ async function wp5Frames(x) {
     assert.ok(/^Video while driving/.test(vrow.label) && vrow.kind === 'toggle' && vrow.on === false, 'Video while driving first: ' + JSON.stringify(vrow));
     assert.strictEqual(disp.sheet.rows().length, hu.ctx.settings.schema.filter((s) => !s.hidden).length + 1, 'every setting there, then QR log (0.1.6)');
     assert.deepStrictEqual(uiOpened, [], 'not the HMI menu');
+    assert.deepStrictEqual(disp.sheet.rows()[1], { label: 'Screen split', value: 'Enable Video while driving first', disabled: true });
+    disp.sheet.focus = 1; disp.sheet.press();
+    assert.strictEqual(disp.sheet.open, null, 'a disabled split row cannot open with the controller');
     disp.sheet.focus = 0; disp.sheet.choose();
     await sleep(300); await drawn();
     assert.strictEqual(disp.sheet, null, 'switched on: the sheet closed');
@@ -1710,7 +1715,28 @@ async function wp5Frames(x) {
     await sleep(300); await drawn();
     assert.strictEqual(hu.ctx.settings.get('video_driving'), false, 'Cancel: off again');
     assert.ok(tgt('rail:home'), 'back on the page: ' + keys());
-    console.log('ok   rail Settings: the settings sheet, Video while driving first, its disclaimer');
+    tgt('rail:settings').run();
+    disp.sheet.focus = 0; disp.sheet.choose();
+    await sleep(300); await drawn();
+    assert.strictEqual(hu.ctx.settings.enabled('screen_split'), false, 'pending consent');
+    tgt('risk:ok').run();
+    await sleep(300); await drawn();
+    assert.ok(disp.sheet && disp.sheet.settings && disp.sheet.focus === 1, 'agreement returns to the split row');
+    disp.sheet.press();
+    assert.strictEqual(disp.sheet.open.key, 'screen_split');
+    disp.sheet.sub = 2; disp.sheet.choose();
+    await until(() => d.cmds('hello').slice(-1)[0].splitMap, 2000, 'receiver started');
+    disp.sheet.focus = 0; disp.sheet.choose();
+    await until(() => !d.cmds('hello').slice(-1)[0].splitMap, 2000, 'receiver stopped');
+    assert.strictEqual(disp.sheet.rows()[1].disabled, true);
+    disp.sheet.focus = 0; disp.sheet.choose();
+    await sleep(300); await drawn();
+    tgt('risk:ok').run();
+    await until(() => d.cmds('hello').slice(-1)[0].splitMap, 2000, 'saved split restored after agreement');
+    assert.strictEqual(disp.sheet.rows()[1].value, 'Video | Map');
+    disp.sheet.focus = 0; disp.sheet.choose();
+    disp.closeSheet();
+    console.log('ok   rail Settings: Screen split follows driving consent, retains its side and controls the receiver');
     // (0.1.6) Settings > QR log, the settings' last row: the log as QR codes in the settings' place. A service without the
     // qrlog cap: the app's own log at once; with it: qr_log asked (with the app's lines), the codes once its text comes
     {

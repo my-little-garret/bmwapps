@@ -118,6 +118,10 @@ class Settings {
     }
     onChange(fn) { this.listeners.push(fn); }
     item(key) { return this.schema.find((s) => s.key === key); }
+    enabled(key) {
+        const s = this.item(key);
+        return !s || !s.enabledWhen || s.enabledWhen.every((parent) => this.get(parent) === true);
+    }
     /** Human text for the current value of a setting. */
     display(key) {
         const s = this.item(key), v = this.values[key];
@@ -471,19 +475,23 @@ function wireSettings(ctx) {
         // other types: two-row buttons in the wide settings state, label above, value below
         return ui.cells(comp, 0, { Text1stRow: s.label, Text2ndRow: settings.display(s.key) });
     }));
+    const dependent = schema.filter((s) => s.enabledWhen);
+    const refreshEnabled = (key) => Promise.all(dependent.filter((s) => !key || s.enabledWhen.indexOf(key) >= 0)
+        .map((s) => ui.enabled('SET_' + s.key.toUpperCase(), settings.enabled(s.key))));
     schema.forEach((s) => {
         const comp = 'SET_' + s.key.toUpperCase();
         if (values(s)) {
             // the chosen row of the drop-down (the HMI shows the selection itself)
             ui.onClick(comp, (ev) => {
+                if (!settings.enabled(s.key)) return refresh();
                 const v = values(s)[ev && ev.row];
                 if (v !== undefined && v !== settings.get(s.key)) settings.set(s.key, v);
             });
-        } else ui.onClick(comp, () => { settings.cycle(s.key); return refresh(); });
+        } else ui.onClick(comp, () => { if (settings.enabled(s.key)) settings.cycle(s.key); return refresh(); });
     });
     // Settings: drawn over the page by the renderer (sheet.js) where the kit runs the screen,
     // else the HMI's settings screen. The HMI's screen shows the values chosen in either.
-    settings.onChange(() => { if (!ctx.display.sheet) refresh(); });
+    settings.onChange((key) => { refreshEnabled(key); if (!ctx.display.sheet) refresh(); });
     if (ui.comp('BTN_SETTINGS')) {
         ui.onClick('BTN_SETTINGS', () => {
             const d = ctx.display;
@@ -495,7 +503,7 @@ function wireSettings(ctx) {
             return refresh().then(() => ui.open('SETTINGS'));
         });
     }
-    return refresh();
+    return Promise.all([refreshEnabled(), refresh()]);
 }
 
 // widget text cells: ASCII only, as before the Chinese text support. A widget has its own string
