@@ -2051,10 +2051,17 @@ async function wp7Frames(x) {
     const tgt = (k) => disp.pageTargets.find((t) => t.key === k);
     const set = hu.ctx.settings, ver = require('../../apps/mytube/app.json').version;
     speed(0);
+    // Start with fresh feed requests. Pending requests from the remote tests can
+    // otherwise hit the service timeout midway through these language assertions.
+    d.send({ ev: 'auth', state: 'signed_out' });
     d.send({ ev: 'hello', service: '0.5.0', caps: ['health', 'related', 'hist', 'remote', 'logs'] });
     d.send({ ev: 'state', state: 'idle' });
     d.send({ ev: 'auth', state: 'signed_in' });
-    hu.handlers.BTN_HOME(); await sleep(300); await drawn();      // (an unchanged page redraws after 250 ms)
+    const firstHome = d.cmds('feed').filter((m) => m.which === 'home').length;
+    await sleep(50);
+    hu.handlers.BTN_HOME();
+    await until(() => d.cmds('feed').filter((m) => m.which === 'home').length > firstHome, 2000, 'fresh Home request');
+    await sleep(300); await drawn();
     // a settings write puts Home back at the top in the stub (the WP9 HMI pass leaves it scrolled): settle that first
     set.set('zz_settle', 1); await sleep(300); await drawn();
     const before = texts.slice(), size0 = fs.statSync(file).size;
