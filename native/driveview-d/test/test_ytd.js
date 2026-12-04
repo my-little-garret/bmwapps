@@ -4463,7 +4463,7 @@ async function main() {
             fs.writeFileSync(hctl, 'hostile');
             let posted = 0;
             const x = hd({ reportUrl: 'http://127.0.0.1:1', ytRequest: async () => { posted++; return { status: 200, body: '{"id":"ABC123"}' }; } });
-            const receiver = 'state=no-keyframe packets=39 nal=8 sps=0 pps=0 idr=0 frames=0 errors=0';
+            const receiver = 'state=no-stream packets=0 nal=0 sps=0 pps=0 idr=0 frames=0 errors=0 rejoins=3 ki=7 woc=joined wocpk=52011';
             x.opts.mapSystemctl = (cmd, args, opts, done) => {
                 assert.strictEqual(cmd, 'systemctl');
                 assert.deepStrictEqual(args.slice(0, 2), ['show', 'driveview-map.service']);
@@ -4493,6 +4493,11 @@ async function main() {
                 const payload = require('zlib').inflateRawSync(first.slice(first.indexOf(10) + 1)).toString();
                 assert.ok(payload.includes(snapshot), 'receiver snapshot on QR page 1 at ' + size);
             }
+            const older = 'state=no-keyframe packets=39 nal=8 sps=0 pps=0 idr=0 frames=0 errors=0';
+            x.opts.mapSystemctl = (cmd, args, opts, done) => done(null, 'LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nExecMainStatus=0\nStatusText=' + older);
+            assert.ok((await x.mapSnapshot()).endsWith('receiver=' + older), 'a receiver line without the probe fields');
+            x.opts.mapSystemctl = (cmd, args, opts, done) => done(null, 'LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nExecMainStatus=0\nStatusText=state=no-stream woc=../../etc');
+            assert.ok((await x.mapSnapshot()).endsWith('receiver=unknown'), 'anything else not passed through');
             x.opts.mapSystemctl = (cmd, args, opts, done) => done(Error('timeout'), '');
             assert.ok((await x.mapSnapshot()).includes('unit=unknown'));
             assert.ok(ls.indexOf('service ' + VERSION + ', app 0.1.6') > later, 'the versions before the notes');

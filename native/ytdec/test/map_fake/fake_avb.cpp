@@ -4,7 +4,8 @@
  * It replays test/data/stream15_start.rtp (10 RTP packets of AVB stream 15 captured on a car by
  * waze-on-cluster: 3 fragments of the previous stream, then the new stream's SPS, PPS, IDR and 4 P
  * slices), renumbering sequence numbers and timestamps so packets can repeat. FAKE_JOIN_FAILS=N:
- * the first N joins fail. FAKE_SCENARIO:
+ * the first N joins fail. FAKE_STALE_JOINS=N: the next N joins succeed but get nothing (a receiver
+ * that does not see the stream). FAKE_SCENARIO:
  *   none      joined, the phone sends nothing (CarPlay not patched for a cluster display)
  *   full      the stream starts after the join: SPS, PPS, IDR, then P slices at 30 fps
  *   late      joined mid-stream: P slices only, never an SPS
@@ -30,6 +31,7 @@ typedef void (*IasAvbH264Cb)(void *handle, const IasAvbPacket *pkt, void *user);
 
 namespace {
 struct Receiver {
+    bool stale = false;
     IasAvbH264Cb cb = nullptr;
     void *user = nullptr;
     std::atomic<bool> run{true};
@@ -75,7 +77,7 @@ void stream(Receiver *r)
     const auto pframes = [&](int ms) {
         for (int i = 0; i * 33 < ms && r->run; i++) { send(packets[6 + i % 4], true); sleep(33); }
     };
-    if (sc == "none") return;
+    if (sc == "none" || r->stale) return;
     if (sc == "full") { sleep(300); start(); pframes(1 << 30); }
     if (sc == "late") pframes(1 << 30);
     if (sc == "reconnect") { pframes(5000); sleep(4000); start(); pframes(1 << 30); }
@@ -95,9 +97,13 @@ extern "C" void *ias_avbbridge_create_receiver(const char *, const char *stream)
     const char *f = std::getenv("FAKE_JOIN_FAILS");
     if (++joins <= (f ? std::atoi(f) : 0)) return nullptr;
     if (std::strcmp(stream, "media_transport.avb_streaming.15") != 0) return nullptr;
-    std::fprintf(stderr, "fake_avb: joined at %lld ms (join %d)\n",
-                 (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count(), joins);
-    return new Receiver;
+    const char *st = std::getenv("FAKE_STALE_JOINS");
+    Receiver *r = new Receiver;
+    r->stale = joins - (f ? std::atoi(f) : 0) <= (st ? std::atoi(st) : 0);
+    std::fprintf(stderr, "fake_avb: joined at %lld ms (join %d%s)\n",
+                 (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count(), joins,
+                 r->stale ? ", stale" : "");
+    return r;
 }
 
 extern "C" int ias_avbbridge_register_H264_cb(void *h, IasAvbH264Cb cb, void *user)

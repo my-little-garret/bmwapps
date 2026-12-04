@@ -15,7 +15,8 @@ mkdir -p "$work/run"
 bin="$work/mytube-map-host"
 $CXX -std=c++14 -O1 -Wall -Wextra -Werror -pthread \
     -I"$here/test/map_fake" -I"$here/src" -I"$here/map" \
-    -DMAP_OUTPUT="\"$work/frame\"" -DMAP_STATUS_DIR="\"$work/run\"" \
+    -DMAP_OUTPUT="\"$work/frame\"" -DMAP_STATUS_DIR="\"$work/run\"" -DMAP_REJOIN_S=2 \
+    -DMAP_CODING="\"$work/coding\"" -DMAP_WOC_DIR="\"$work/woc\"" \
     -o "$bin" "$here/map/map_receiver.cpp" "$here/map/avb_source.cpp" "$here/map/rtp_h264.cpp" "$here/src/mgvf.cpp" \
     "$here/test/map_fake/fake_avb.cpp"
 export FAKE_RTP="$here/test/data/stream15_start.rtp"
@@ -50,6 +51,7 @@ run 'joined mid-stream: no SPS'               5 no-keyframe no  FAKE_SCENARIO=la
 run 'mid-stream, then the phone reconnects'  13 showing     yes FAKE_SCENARIO=reconnect
 run 'join fails: still retrying'              2 joining     no  FAKE_SCENARIO=full FAKE_JOIN_FAILS=1000
 run 'join fails twice, then the stream starts' 5 showing    yes FAKE_SCENARIO=startup FAKE_JOIN_FAILS=2 FAKE_START_MS=2600
+run 'joined, sees nothing: joins again'       5 showing     yes FAKE_SCENARIO=full FAKE_STALE_JOINS=1
 
 # the status file is replaced whole and is readable by the app (0644)
 FAKE_SCENARIO=none "$bin" 2>/dev/null & pid=$!
@@ -57,11 +59,33 @@ sleep 2
 mode=$(stat -c %a "$work/run/map-status")
 line=$(cat "$work/run/map-status")
 kill "$pid"; wait "$pid" 2>/dev/null || true
-if [ "$mode" = 644 ] && echo "$line" | grep -Eq '^state=no-stream packets=0 nal=0 sps=0 pps=0 idr=0 frames=0 errors=0$'; then
+if [ "$mode" = 644 ] && echo "$line" | grep -Eq '^state=no-stream packets=0 nal=0 sps=0 pps=0 idr=0 frames=0 errors=0 rejoins=[01] ki=\? woc=none wocpk=0$'; then
     echo "ok   status file: 0644, one line: $line"
 else
     echo "FAIL status file: mode $mode, line '$line'"; fails=$((fails + 1))
 fi
+
+# what else sees the stream: the cluster coding and waze-on-cluster's join and packets; with nothing
+# received it joins again after 2 s, then 4 s (MAP_REJOIN_S=2 here)
+python3 - "$work/coding" <<'PY'
+import sys
+b = bytearray(0x1030)
+b[0x28] = 0x09
+b[0x2c + 0x75a] = 9 << 1
+open(sys.argv[1], 'wb').write(b)
+PY
+mkdir -p "$work/woc"
+printf 'avb: joined media_transport.avb_streaming.15\nudp: listening on 127.0.0.1:20557\nfifo: reading x\nrtp: packets=4321 nals=4321 aus=10\n' > "$work/woc/probe.txt"
+FAKE_SCENARIO=none "$bin" 2>/dev/null & pid=$!
+sleep 7
+line=$(cat "$work/run/map-status")
+kill "$pid"; wait "$pid" 2>/dev/null || true
+if echo "$line" | grep -Eq '^state=no-stream packets=0 .* rejoins=2 ki=9 woc=joined wocpk=4321$'; then
+    echo "ok   coding, waze-on-cluster, joins again: $line"
+else
+    echo "FAIL coding, waze-on-cluster, joins again: '$line'"; fails=$((fails + 1))
+fi
+rm -rf "$work/coding" "$work/woc"
 
 # the daemon's directory made after the receiver started (boot order): the line is written once it is there
 rmdir "$work/run" 2>/dev/null || rm -rf "$work/run"

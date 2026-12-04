@@ -26,7 +26,7 @@ const MEDIA_FILES = ['audio.m4a', 'index.bin', 'video.h264'];
 const VIDEO_DIR_MODE = 0o711;
 // thumb.rgba length -> [w, h]: 160x90 in caches from older proxies, 320x180 since 0.1.6
 const THUMB_SIZES = { 57600: [160, 90], 230400: [320, 180] };
-const VERSION = '0.1.8';   // component.json's (test_ytd.js checks): sent with a log report
+const VERSION = '0.1.9';   // component.json's (test_ytd.js checks): sent with a log report
 // the day this build was released (UTC), bumped with VERSION at each release (tools/release.py refuses one in the
 // future). A head unit clock before it is provably wrong: only then does TLS skip the certificate dates (certTime)
 const BUILT = '2026-12-02';
@@ -3043,7 +3043,7 @@ Daemon.prototype.mapSnapshot = function () {
                 if (!values.LoadState || (err && values.LoadState !== 'not-found')) return resolve(prefix + ' unit=unknown');
                 const unit = fields.slice(0, 5).map((k) => /^[a-z0-9-]{1,32}$/.test(values[k] || '') ? values[k] : '?');
                 const status = values.StatusText || '';
-                const native = /^state=(?:starting|joining|no-stream|no-keyframe|decoding|showing|queue-failed|decoder-init-failed|output-failed|poll-failed)(?: packets=\d+ nal=\d+ sps=[01] pps=[01] idr=[01] frames=\d+ errors=\d+)?$/.test(status) ? status : 'unknown';
+                const native = /^state=(?:starting|joining|no-stream|no-keyframe|decoding|showing|queue-failed|decoder-init-failed|output-failed|poll-failed)(?: packets=\d+ nal=\d+ sps=[01] pps=[01] idr=[01] frames=\d+ errors=\d+(?: rejoins=\d+ ki=(?:\d{1,3}|\?) woc=[a-z]{1,10} wocpk=\d+)?)?$/.test(status) ? status : 'unknown';
                 return resolve(prefix + ' unit=' + unit.slice(0, 3).join('/') + ' result=' + unit[3] + ' exit=' + unit[4] + ' receiver=' + native);
             });
     });

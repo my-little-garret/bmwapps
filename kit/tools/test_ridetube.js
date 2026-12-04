@@ -673,6 +673,13 @@ async function appFrames() {
                     ['Missed the start of the CarPlay map', 'Disconnect CarPlay and connect it again']);
                 await shows('state=no-stream packets=0 nal=0 sps=0 pps=0 idr=0 frames=0 errors=0',
                     ['The phone sends no CarPlay map', 'Shown only while the phone sends a cluster map (Maps on cluster)']);
+                // service 0.1.9+: the probe fields as one more line of codes
+                await shows('state=no-stream packets=0 nal=0 sps=0 pps=0 idr=0 frames=0 errors=0 rejoins=2 ki=7 woc=joined wocpk=52011',
+                    ['The phone sends no CarPlay map', 'KI 7 | WOC joined 52011 | MyTube 0 | rejoin 2']);
+                await shows('state=no-stream packets=0 nal=0 sps=0 pps=0 idr=0 frames=0 errors=0 rejoins=0 ki=9 woc=none wocpk=0',
+                    ['KI 9 | WOC none | MyTube 0']);
+                await shows('state=no-stream packets=0 nal=0 sps=0 pps=0 idr=0 frames=0 errors=0 rejoins=0 ki=../x woc=none wocpk=0', ['The phone sends no CarPlay map']);
+                assert.ok(!seen.some((t) => /KI /.test(t)), 'a field out of form: no line of codes');
                 await shows('state=joining', ['Connecting to the CarPlay map']);
                 await shows('state=decoder-init-failed', ['Could not decode the CarPlay map']);
                 await shows('state=something-new', ['Waiting for the CarPlay map']);
