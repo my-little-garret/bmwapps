@@ -94,6 +94,28 @@ const MAP_WHY = {
     'queue-failed': ['Could not decode the CarPlay map'], 'decoder-init-failed': ['Could not decode the CarPlay map'],
     'output-failed': ['Could not decode the CarPlay map'], 'poll-failed': ['Could not decode the CarPlay map'],
 };
+// service 0.1.10+: whether Maps on cluster's CarPlay patch runs in the carplay running now (ytd.js carplayPatch), one
+// line cp=<code>. With no packet from the phone it says why in place of the plain no-stream line: the phone sends its
+// cluster map, the split screen's map, only from a patched carplay on a KI 7 unit.
+const CP_STATUS = process.env.MGU_YT_CP_STATUS || '/run/driveview-d/carplay-patch';
+const CP_WHY = {
+    on: ['The phone sends no CarPlay map', 'Disconnect CarPlay and connect it again'],
+    restart: ['The CarPlay patch is not active yet', 'Restart the head unit in Maps on cluster'],
+    failed: ['The CarPlay patch did not apply', 'Check the CarPlay status in Maps on cluster'],
+    noplan: ['The CarPlay patch does not fit this firmware', 'Check the CarPlay status in Maps on cluster'],
+    off: ['The CarPlay patch is off', 'Apply the patch in Maps on cluster'],
+    none: ['The CarPlay patch is not installed', 'Apply the patch in Maps on cluster'],
+};
+function cpCode(text) {
+    const m = /^cp=([a-z-]{1,16})\s*$/.exec(String(text || ''));
+    return m ? m[1] : null;
+}
+// the reason for the map half: the receiver's, or, while the phone sends nothing, the patch's when that explains it
+function mapWhy(state, cp) {
+    const key = /^off(-|$)/.test(cp || '') ? 'off' : cp;
+    if (state === 'no-stream' && key && CP_WHY[key]) return CP_WHY[key];
+    return MAP_WHY[state] || ['Waiting for the CarPlay map'];
+}
 // service 0.1.9+: what else on the unit sees the stream, as one line under the reason (codes, not words, in every
 // language): the cluster coding, waze-on-cluster's AVB join and packets, this receiver's packets and joins again.
 // '' for an older line.
@@ -911,7 +933,7 @@ mgu.run({
         });
 
         /* ---------- video gate: on screen and parked; else off (sound plays on) ---------- */
-        let ino = null, videoShown = false, mapIno = null, mapState = null, mapStateAt = 0, mapInfo = '', mapLogged = '';
+        let ino = null, videoShown = false, mapIno = null, mapState = null, mapStateAt = 0, mapInfo = '', mapLogged = '', mapCp = null;
         const gpu = () => (ctx.display && ctx.display.gpu && ctx.display.gpu.native ? ctx.display.gpu : null);
         function sync() {
             const shown = ui.isVisible('VIEW') && (!ui.hasFocus || ui.hasFocus('VIEW'));
@@ -944,15 +966,19 @@ mgu.run({
                     st = m && MAP_WHY[m[1]] ? m[1] : null;
                     info = st ? mapDiag(line) : '';
                 } catch (e) { st = null; }
+                let cpc = null;
+                try { cpc = cpCode(fs.readFileSync(CP_STATUS, 'utf8').slice(0, 40)); } catch (e) { cpc = null; }
+                if (info && cpc) info += ' | CP ' + cpc;
                 // logged when the state or what sees the stream changes (not each new packet count)
                 const said = (st || 'without status') + ' ' + info.replace(/\d{2,}/g, 'n');
                 if (said !== mapLogged) {
                     log.info('central display map: receiver ' + (st || 'without status') + (info ? ' (' + info + ')' : ''));
                     mapLogged = said;
                 }
-                if (st !== mapState || info !== mapInfo) {
+                if (st !== mapState || info !== mapInfo || cpc !== mapCp) {
                     mapState = st;
                     mapInfo = info;
+                    mapCp = cpc;
                     dirty = true;
                 }
             }
@@ -1658,7 +1684,7 @@ mgu.run({
             cv.fillRect(mapX, y, mapW, h, C.bg);
             if (mapIno !== null) cv.video(MAP_ID, mapX, y, mapW, h, 0);
             else {
-                const why = MAP_WHY[mapState] || ['Waiting for the CarPlay map'], size = Math.min(24, mapW / 16);
+                const why = mapWhy(mapState, mapCp), size = Math.min(24, mapW / 16);
                 cv.text(fit(cv, translate(why[0]), size, mapW - 32, {literal: true}), mapX + mapW / 2, y + h / 2 - (why[1] ? size * 0.7 : 0), size, C.dim, {literal: true, align: 'center'});
                 if (why[1]) cv.text(fit(cv, translate(why[1]), size * 0.75, mapW - 32, {literal: true}), mapX + mapW / 2, y + h / 2 + size * 0.9, size * 0.75, C.dim, {literal: true, align: 'center'});
                 if (mapInfo) cv.text(fit(cv, mapInfo, size * 0.65, mapW - 32, {literal: true}), mapX + mapW / 2, y + h / 2 + size * (why[1] ? 2.2 : 1.3), size * 0.65, C.dim, {literal: true, align: 'center'});

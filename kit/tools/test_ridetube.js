@@ -404,6 +404,7 @@ async function appFrames() {
     process.env.MGU_RENDERD_FILE = file;
     const mapFile = process.env.MGU_YT_MAP = path.join(dir, 'mgu-video-mytube-map');
     const mapStatus = process.env.MGU_YT_MAP_STATUS = path.join(dir, 'map-status');
+    const cpStatus = process.env.MGU_YT_CP_STATUS = path.join(dir, 'carplay-patch');
     const vfile = process.env.MGU_YT_VIDEO = path.join(dir, 'mgu-video-driveview');
     const { headUnit } = require('./hu-stub');
     const hu = headUnit(stage, { dataDir: dir, fresh: true, image: () => Promise.resolve(), log: quiet });
@@ -680,6 +681,27 @@ async function appFrames() {
                     ['KI 9 | WOC none | MyTube 0']);
                 await shows('state=no-stream packets=0 nal=0 sps=0 pps=0 idr=0 frames=0 errors=0 rejoins=0 ki=../x woc=none wocpk=0', ['The phone sends no CarPlay map']);
                 assert.ok(!seen.some((t) => /KI /.test(t)), 'a field out of form: no line of codes');
+                // service 0.1.10+: Maps on cluster's CarPlay patch says why the phone sends nothing, and joins the codes
+                const probe0 = 'state=no-stream packets=0 nal=0 sps=0 pps=0 idr=0 frames=0 errors=0 rejoins=14 ki=7 woc=joined wocpk=0';
+                fs.writeFileSync(cpStatus, 'cp=restart\n');
+                await shows(probe0, ['The CarPlay patch is not active yet', 'Restart the head unit in Maps on cluster', 'KI 7 | WOC joined 0 | MyTube 0 | rejoin 14 | CP restart']);
+                fs.writeFileSync(cpStatus, 'cp=off-recovery\n');
+                await shows(probe0, ['The CarPlay patch is off', 'Apply the patch in Maps on cluster', 'KI 7 | WOC joined 0 | MyTube 0 | rejoin 14 | CP off-recovery']);
+                fs.writeFileSync(cpStatus, 'cp=none\n');
+                await shows(probe0, ['The CarPlay patch is not installed', 'Apply the patch in Maps on cluster']);
+                fs.writeFileSync(cpStatus, 'cp=failed\n');
+                await shows(probe0, ['The CarPlay patch did not apply', 'Check the CarPlay status in Maps on cluster']);
+                fs.writeFileSync(cpStatus, 'cp=noplan\n');
+                await shows(probe0, ['The CarPlay patch does not fit this firmware']);
+                fs.writeFileSync(cpStatus, 'cp=on\n');
+                await shows(probe0, ['The phone sends no CarPlay map', 'Disconnect CarPlay and connect it again', 'KI 7 | WOC joined 0 | MyTube 0 | rejoin 14 | CP on']);
+                fs.writeFileSync(cpStatus, 'cp=nocarplay\n');
+                await shows(probe0, ['The phone sends no CarPlay map', 'Shown only while the phone sends a cluster map (Maps on cluster)']);
+                fs.writeFileSync(cpStatus, 'cp=../../x\n');
+                await shows(probe0, ['The phone sends no CarPlay map', 'KI 7 | WOC joined 0 | MyTube 0 | rejoin 14']);
+                fs.writeFileSync(cpStatus, 'cp=restart\n');
+                await shows('state=no-keyframe packets=39 nal=8 sps=0 pps=0 idr=0 frames=0 errors=0', ['Missed the start of the CarPlay map']);
+                fs.unlinkSync(cpStatus);
                 await shows('state=joining', ['Connecting to the CarPlay map']);
                 await shows('state=decoder-init-failed', ['Could not decode the CarPlay map']);
                 await shows('state=something-new', ['Waiting for the CarPlay map']);

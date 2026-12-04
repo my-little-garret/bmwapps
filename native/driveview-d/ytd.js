@@ -26,7 +26,7 @@ const MEDIA_FILES = ['audio.m4a', 'index.bin', 'video.h264'];
 const VIDEO_DIR_MODE = 0o711;
 // thumb.rgba length -> [w, h]: 160x90 in caches from older proxies, 320x180 since 0.1.6
 const THUMB_SIZES = { 57600: [160, 90], 230400: [320, 180] };
-const VERSION = '0.1.9';   // component.json's (test_ytd.js checks): sent with a log report
+const VERSION = '0.1.10';   // component.json's (test_ytd.js checks): sent with a log report
 // the day this build was released (UTC), bumped with VERSION at each release (tools/release.py refuses one in the
 // future). A head unit clock before it is provably wrong: only then does TLS skip the certificate dates (certTime)
 const BUILT = '2026-12-02';
@@ -69,6 +69,13 @@ function defaults() {
         mgrUid: 12201,       // MainApp's uid: its registry must be owned by it (or root)
         toolRoot: '/var/opt',
         procDir: '/proc',
+        // Maps on cluster's CarPlay patch (waze-on-cluster patch/inmem.js, preload/wocpatch.c), read for the split
+        // screen's map half (carplayPatch): its in-memory record, this boot's arming and the running carplay's result
+        wocStateDir: '/var/opt/waze-on-cluster',
+        wocPreloadDir: '/run/woc-preload',
+        carplayBin: '/usr/bin/carplay',
+        // carplayPatch's code for the app, one line, while the split screen's receiver is on. null: none written
+        cpFile: env.MGU_YT_CP_FILE,   // undefined: carplay-patch beside sock (the RuntimeDirectory)
         mainapps: MAINAPPS,
         fetchCmd: [process.execPath, '--max-http-header-size=65536', __filename, '--fetch'],
         fetcher: ['/var/opt/mgu-python/current/bin/python3', '-I', path.join(here, 'ytfetch.py')],
@@ -284,6 +291,40 @@ const MAX_UID = 60000; // login.defs UID_MAX
 const MAINAPPS = [{ root: '/usr/lib/oap-mainapp', hmi: 'HmiMain3D' }, { root: '/usr/lib/oap-mainapp21', hmi: 'Hmi8' }];
 const lines = (f) => { try { return fs.readFileSync(f, 'utf8').split('\n'); } catch (e) { return []; } };
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { return null; } };
+// Whether Maps on cluster's CarPlay patch runs in the carplay running now: the phone sends its cluster map (AVB stream
+// 15, the split screen's map) only then, on a KI_KOMBI_VARIANT 7 unit. One code (cp= in the map snapshot, the app's
+// map half):
+//   on        the running carplay applied the patch (its wocpatch result names its pid)
+//   failed    it started armed and did not apply it
+//   restart   the patch is on but this carplay started without it (armed after it, or not armed this boot): a head
+//             unit restart applies it
+//   off-user, off-recovery, off-refused, off   turned off (by the user, by boot recovery after failed starts, refused)
+//   noplan    on, with no plan for this carplay (a firmware it cannot patch yet)
+//   file      an earlier release's patch written into /usr/bin/carplay (not checked further)
+//   none      no patch of Maps on cluster here
+//   nocarplay no carplay process
+function carplayPatch(o) {
+    const pids = [];
+    try {
+        fs.readdirSync(o.procDir).forEach((n) => {
+            if (!/^\d+$/.test(n)) return;
+            let comm = '';
+            try { comm = fs.readFileSync(path.join(o.procDir, n, 'comm'), 'utf8').trim(); } catch (e) { return; }
+            if (comm === 'carplay') pids.push(Number(n));
+        });
+    } catch (e) { /* no /proc: as if none */ }
+    const result = readJson(path.join(o.wocPreloadDir, 'carplay.result'));
+    if (result && typeof result === 'object' && Number.isInteger(result.pid) && pids.indexOf(result.pid) >= 0) return result.applied === true ? 'on' : 'failed';
+    const rec = readJson(path.join(o.wocStateDir, 'inmem-carplay.json'));
+    const file = readJson(o.carplayBin + '.woc-patch.json');
+    if (!pids.length) return 'nocarplay';
+    if (rec && typeof rec === 'object') {
+        if (rec.enabled === true) return rec.needsPlan ? 'noplan' : 'restart';
+        if (rec.enabled === false) return /^(user|recovery|refused)$/.test(String(rec.by)) ? 'off-' + rec.by : 'off';
+    }
+    if (file && typeof file === 'object' && file.patched === true) return 'file';
+    return 'none';
+}
 const list = (d) => { try { return fs.readdirSync(d); } catch (e) { return []; } };
 const isId = (n) => n > 0 && n === Math.floor(n);
 const inRanges = (cfg, u) => !!cfg && cfg.ranges.some((r) => u >= r.min && u <= r.max);
@@ -1450,6 +1491,7 @@ function qrTimeline(sources, tail, max) {
 // ---------------------------------------------------------------- daemon
 function Daemon(o) {
     this.opts = Object.assign(defaults(), o || {});
+    if (this.opts.cpFile === undefined) this.opts.cpFile = path.join(path.dirname(this.opts.sock), 'carplay-patch');
     // every log line (the daemon's, Account's, Audio's: they all log through opts.log) also goes to a ring for send_logs
     const out = this.opts.log;
     this.ring = [];
@@ -1913,6 +1955,7 @@ Daemon.prototype.start = async function () {
     this.ytdlpNext = Date.now() + this.opts.ytdlpFirstMs;
     this.timers.push(setInterval(() => this.guard(() => this.ytdlpTick()), this.opts.tickMs));
     this.timers.push(setInterval(() => this.guard(() => this.downloadTick()), this.opts.tickMs));
+    this.timers.push(setInterval(() => this.guard(() => this.cpTick()), this.opts.tickMs));
     this.keepWarm();
     this.prune();
     // The SOME/IP services may come up after us at boot: retry until the leftover check ran (logged when the reason changes)
@@ -2167,6 +2210,7 @@ Daemon.prototype.setMapEnabled = function (on) {
         }
     } catch (e) { this.log('map setting: ' + e.message); return; }
     this.mapWanted = on;
+    this.guard(() => this.cpTick());
     if (this.mapJob) return;
     const apply = () => {
         const desired = this.mapWanted;
@@ -2180,6 +2224,25 @@ Daemon.prototype.setMapEnabled = function (on) {
         });
     };
     apply();
+};
+// While the split screen's receiver is on: carplayPatch's code for the app's map half (cpFile), replaced whole when it
+// changes, and logged then. Gone when the receiver is off.
+Daemon.prototype.cpTick = function () {
+    const f = this.opts.cpFile;
+    if (!f) return;
+    if (!fs.existsSync(path.join(this.opts.stateDir, 'map-enabled'))) {
+        if (this.cpSaid !== undefined) { try { fs.unlinkSync(f); } catch (e) { /* not there */ } this.cpSaid = undefined; }
+        return;
+    }
+    const code = carplayPatch(this.opts);
+    if (code === this.cpSaid && fs.existsSync(f)) return;
+    if (code !== this.cpSaid) this.log('carplay patch (Maps on cluster): ' + code);
+    this.cpSaid = code;
+    try {
+        fs.writeFileSync(f + '.tmp', 'cp=' + code + '\n', { mode: 0o644 });
+        fs.chmodSync(f + '.tmp', 0o644);
+        fs.renameSync(f + '.tmp', f);
+    } catch (e) { this.log('carplay patch file: ' + e.message); }
 };
 // hello {app, lang?, region?, splitMap?}. Older clients leave the receiver preference untouched.
 Daemon.prototype.hello = function (m) {
@@ -3029,7 +3092,9 @@ Daemon.prototype.mapSnapshot = function () {
         const st = fs.lstatSync('/dev/shm/mgu-video-mytube-map');
         frame = st.isFile() && st.size > 64 ? 'present' : 'invalid';
     } catch (e) { if (e.code !== 'ENOENT') frame = 'unknown'; }
-    const prefix = 'map setting=' + (enabled ? 'on' : 'off') + ' file=' + frame;
+    let cpc = 'unknown';
+    try { cpc = carplayPatch(this.opts); } catch (e) { /* unknown */ }
+    const prefix = 'map setting=' + (enabled ? 'on' : 'off') + ' file=' + frame + ' cp=' + cpc;
     return new Promise((resolve) => {
         const fields = ['LoadState', 'ActiveState', 'SubState', 'Result', 'ExecMainStatus', 'StatusText'];
         const run = this.opts.mapSystemctl || cp.execFile;
@@ -4186,7 +4251,7 @@ Daemon.prototype.close = async function () {
     if (this.server) this.server.close();
 };
 
-module.exports = { BUILT: BUILT, ramMount: ramMount, nextPageToken: nextPageToken, clockBehind: clockBehind, qualityHeight: qualityHeight, channelTiles: channelTiles, playlistTiles: playlistTiles, playlistTitle: playlistTitle, addToPlaylistItems: addToPlaylistItems, Daemon: Daemon, Audio: Audio, Account: Account, feedItems: feedItems, isPlayable: isPlayable, redactLog: redactLog, qrTimeline: qrTimeline, VERSION: VERSION, CAPS: CAPS, REPORT_URL: REPORT_URL, feedShelves: feedShelves, ytRequest: ytRequest, uplinkLookup: uplinkLookup, pickFetchUid: pickFetchUid, pickUid: pickUid, fetchRequest: fetchRequest, listCache: listCache, pruneCache: pruneCache, isReady: isReady };
+module.exports = { BUILT: BUILT, ramMount: ramMount, nextPageToken: nextPageToken, clockBehind: clockBehind, qualityHeight: qualityHeight, channelTiles: channelTiles, playlistTiles: playlistTiles, playlistTitle: playlistTitle, addToPlaylistItems: addToPlaylistItems, Daemon: Daemon, carplayPatch: carplayPatch, Audio: Audio, Account: Account, feedItems: feedItems, isPlayable: isPlayable, redactLog: redactLog, qrTimeline: qrTimeline, VERSION: VERSION, CAPS: CAPS, REPORT_URL: REPORT_URL, feedShelves: feedShelves, ytRequest: ytRequest, uplinkLookup: uplinkLookup, pickFetchUid: pickFetchUid, pickUid: pickUid, fetchRequest: fetchRequest, listCache: listCache, pruneCache: pruneCache, isReady: isReady };
 
 // the head unit's date (YYYY-MM-DD) when its clock is provably wrong (before BUILT), else null. A clock ahead of real
 // time cannot be proven wrong: it gets nothing
