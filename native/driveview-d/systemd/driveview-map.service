@@ -7,6 +7,7 @@ RequiresMountsFor=/var/opt
 ConditionPathExists=/var/opt/driveview-d/state/map-enabled
 
 [Service]
+NotifyAccess=main
 User=nobody
 SupplementaryGroups=video mgu_ufipc
 NoNewPrivileges=true

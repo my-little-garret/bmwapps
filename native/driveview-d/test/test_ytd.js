@@ -4463,6 +4463,12 @@ async function main() {
             fs.writeFileSync(hctl, 'hostile');
             let posted = 0;
             const x = hd({ reportUrl: 'http://127.0.0.1:1', ytRequest: async () => { posted++; return { status: 200, body: '{"id":"ABC123"}' }; } });
+            const receiver = 'subscribed packets=39 nal=8 sps=1 pps=1 idr=1 frames=0 errors=0';
+            x.opts.mapSystemctl = (cmd, args, opts, done) => {
+                assert.strictEqual(cmd, 'systemctl');
+                assert.deepStrictEqual(args.slice(0, 2), ['show', 'driveview-map.service']);
+                done(null, 'LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nExecMainStatus=0\nStatusText=' + receiver);
+            };
             const evs = [];
             x.emit = (e) => evs.push(e);
             x.log('ytfetch: fetch KnownVid001 done');
@@ -4478,7 +4484,17 @@ async function main() {
             assert.ok(later > 0 && /^00:00:00 a WARN later, from \[email\] about v#[0-9a-f]{4}$/.test(ls[later + 1]), 'the app\'s lines redacted too: ' + ls[later + 1]);
             const hs = ls.filter((l) => /^health /.test(l));
             assert.deepStrictEqual(hs.map((l) => l.split(' ')[1]), H.KEYS, 'each health key, in order');
-            assert.deepStrictEqual(ls.slice(-H.KEYS.length), hs, 'health last (page 1 of the codes)');
+            assert.deepStrictEqual(ls.slice(-H.KEYS.length - 1, -1), hs);
+            const snapshot = ls[ls.length - 1];
+            assert.ok(snapshot.includes('unit=loaded/active/running result=success exit=0 receiver=' + receiver));
+            const qr = require('../../../kit/runtime/qrlog.js');
+            for (const size of Object.keys(qr.SIZES)) {
+                const first = qr.pages(text, size, 'mytube 0.1.12')[0];
+                const payload = require('zlib').inflateRawSync(first.slice(first.indexOf(10) + 1)).toString();
+                assert.ok(payload.includes(snapshot), 'receiver snapshot on QR page 1 at ' + size);
+            }
+            x.opts.mapSystemctl = (cmd, args, opts, done) => done(Error('timeout'), '');
+            assert.ok((await x.mapSnapshot()).includes('unit=unknown'));
             assert.ok(ls.indexOf('service ' + VERSION + ', app 0.1.6') > later, 'the versions before the notes');
             NO.concat(['chatter', 'me@example.com']).forEach((s) => assert.ok(text.indexOf(s) < 0, s + ' in the QR log'));
             // one at a time; a bad app version said as unknown; no log from the app: the service's own

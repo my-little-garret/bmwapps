@@ -26,7 +26,7 @@ const MEDIA_FILES = ['audio.m4a', 'index.bin', 'video.h264'];
 const VIDEO_DIR_MODE = 0o711;
 // thumb.rgba length -> [w, h]: 160x90 in caches from older proxies, 320x180 since 0.1.6
 const THUMB_SIZES = { 57600: [160, 90], 230400: [320, 180] };
-const VERSION = '0.1.6';   // component.json's (test_ytd.js checks): sent with a log report
+const VERSION = '0.1.7';   // component.json's (test_ytd.js checks): sent with a log report
 // the day this build was released (UTC), bumped with VERSION at each release (tools/release.py refuses one in the
 // future). A head unit clock before it is provably wrong: only then does TLS skip the certificate dates (certTime)
 const BUILT = '2026-12-02';
@@ -3021,6 +3021,33 @@ Daemon.prototype.report = function (app, health) {
         os: lastBytes(red(lines(path.join(this.opts.etcDir, 'os-release')).slice(0, 5)), OS_MAX).join('\n'),
         log: lastBytes(red(log), REPORT_MAX).join('\n') };
 };
+// Snapshot the receiver even if its start message has rotated out of the ring.
+Daemon.prototype.mapSnapshot = function () {
+    const enabled = fs.existsSync(path.join(this.opts.stateDir, 'map-enabled'));
+    let frame = 'absent';
+    try {
+        const st = fs.lstatSync('/dev/shm/mgu-video-mytube-map');
+        frame = st.isFile() && st.size > 64 ? 'present' : 'invalid';
+    } catch (e) { if (e.code !== 'ENOENT') frame = 'unknown'; }
+    const prefix = 'map setting=' + (enabled ? 'on' : 'off') + ' file=' + frame;
+    return new Promise((resolve) => {
+        const fields = ['LoadState', 'ActiveState', 'SubState', 'Result', 'ExecMainStatus', 'StatusText'];
+        const run = this.opts.mapSystemctl || cp.execFile;
+        run('systemctl', ['show', 'driveview-map.service'].concat(fields.map((k) => '--property=' + k)),
+            { timeout: 1500, maxBuffer: 8192, encoding: 'utf8' }, (err, out) => {
+                const values = {};
+                String(out || '').split('\n').forEach((line) => {
+                    const eq = line.indexOf('=');
+                    if (eq > 0) values[line.slice(0, eq)] = line.slice(eq + 1);
+                });
+                if (!values.LoadState || (err && values.LoadState !== 'not-found')) return resolve(prefix + ' unit=unknown');
+                const unit = fields.slice(0, 5).map((k) => /^[a-z0-9-]{1,32}$/.test(values[k] || '') ? values[k] : '?');
+                const status = values.StatusText || '';
+                const native = /^(?:starting|queue-failed|subscribe-failed|decoder-init-failed|output-failed|poll-failed|subscribed packets=\d+ nal=\d+ sps=[01] pps=[01] idr=[01] frames=\d+ errors=\d+)$/.test(status) ? status : 'unknown';
+                return resolve(prefix + ' unit=' + unit.slice(0, 3).join('/') + ' result=' + unit[3] + ' exit=' + unit[4] + ' receiver=' + native);
+            });
+    });
+};
 // ---- qr_log {app, log}: the same log as send_logs (the ring, ytdec.log's tail, the SOME/IP notes, the health check)
 // with the app's own lines (log: its file's newest lines, as written), one timeline (qrTimeline), redacted as a report
 // -> qr_log{text}. Nothing leaves the car: the app draws it as QR codes for a phone to photograph. One at a time.
@@ -3034,7 +3061,7 @@ Daemon.prototype.qrLog = async function (m) {
         const ver = /^[\d.]{1,12}$/.test(String(m.app)) ? String(m.app) : 'unknown';
         const head = ['service ' + VERSION + ', app ' + ver];
         const tail = (this.audio.diag || []).concat(health.map((h) => 'health ' + h.key + ' ' + (h.ok ? 'ok' : 'FAIL') + ' ' + h.text));
-        const text = qrTimeline([['a', app], ['s', this.ring], ['v', tailLines(path.join(this.opts.logDir, 'ytdec.log'), 300)]], head.concat(tail), QR_MAX);
+        const text = qrTimeline([['a', app], ['s', this.ring], ['v', tailLines(path.join(this.opts.logDir, 'ytdec.log'), 300)]], head.concat(tail, [await this.mapSnapshot()]), QR_MAX);
         const k = this.known(), salt = crypto.randomBytes(16).toString('hex');
         const out = redactLog(text, k, salt, this.opts.cacheDir);
         this.log('qr log: ' + out.length + ' characters');
