@@ -82,6 +82,17 @@ const W = 1600, H = 520;
 const BOX = { x: 12, y: 38, w: 1576, h: 432 };          // the video, in the page's visible part (y 38..520)
 const VID = 1, VPATH = process.env.MGU_YT_VIDEO || '/dev/shm/mgu-video-ridetube';     // matches the vendored decoder
 const MAP_ID = 2, MAP_PATH = process.env.MGU_YT_MAP || '/dev/shm/mgu-video-mytube-map';
+// the map receiver's one line (service 0.1.8+, map_receiver.cpp): state=<what it sees> and its counters
+const MAP_STATUS = process.env.MGU_YT_MAP_STATUS || '/run/driveview-d/map-status';
+// why the map half is empty, by the receiver's state: [line, hint]. No status (an older service): the plain wait.
+const MAP_WHY = {
+    starting: ['Connecting to the CarPlay map'], joining: ['Connecting to the CarPlay map'],
+    'no-stream': ['The phone sends no CarPlay map', 'Shown only while the phone sends a cluster map (Maps on cluster)'],
+    'no-keyframe': ['Missed the start of the CarPlay map', 'Disconnect CarPlay and connect it again'],
+    decoding: ['Opening the CarPlay map'], showing: ['Opening the CarPlay map'],
+    'queue-failed': ['Could not decode the CarPlay map'], 'decoder-init-failed': ['Could not decode the CarPlay map'],
+    'output-failed': ['Could not decode the CarPlay map'], 'poll-failed': ['Could not decode the CarPlay map'],
+};
 const POOL0 = 8, POOL = 56;                               // picture ids POOL0.. for the thumbs drawn (a pool, by video)
 let TOP = 38;                                            // the page shows from here down (the kit: y 38..520 + extra; fill: 12, inset())
 const RAIL0 = 116, TILE_X = 136;                         // the icon rail, x 12..116, and the first tile's left
@@ -890,7 +901,7 @@ mgu.run({
         });
 
         /* ---------- video gate: on screen and parked; else off (sound plays on) ---------- */
-        let ino = null, videoShown = false, mapIno = null;
+        let ino = null, videoShown = false, mapIno = null, mapState = null, mapStateAt = 0;
         const gpu = () => (ctx.display && ctx.display.gpu && ctx.display.gpu.native ? ctx.display.gpu : null);
         function sync() {
             const shown = ui.isVisible('VIEW') && (!ui.hasFocus || ui.hasFocus('VIEW'));
@@ -912,6 +923,17 @@ mgu.run({
                     const st = fs.statSync(MAP_PATH);
                     if (st.isFile() && st.size > 64) nextMap = st.ino;
                 } catch (e) { /* the phone has not sent a map yet */ }
+            }
+            // no map yet: what the receiver sees, read once a second, for the half's message
+            if (g && shown && mode === 'player' && splitLayout() && nextMap === null && Date.now() - mapStateAt >= 1000) {
+                mapStateAt = Date.now();
+                let st = null;
+                try { const m = /^state=([a-z-]{1,24})(?:\s|$)/.exec(fs.readFileSync(MAP_STATUS, 'utf8')); st = m && MAP_WHY[m[1]] ? m[1] : null; } catch (e) { st = null; }
+                if (st !== mapState) {
+                    log.info('central display map: receiver ' + (st || 'without status'));
+                    mapState = st;
+                    dirty = true;
+                }
             }
             if (mapIno !== nextMap) {
                 if (g && mapIno !== null) g.dropVideo(MAP_ID);
@@ -1614,7 +1636,11 @@ mgu.run({
             const mapX = movie.mapX, mapW = movie.mapW;
             cv.fillRect(mapX, y, mapW, h, C.bg);
             if (mapIno !== null) cv.video(MAP_ID, mapX, y, mapW, h, 0);
-            else cv.text(translate('Waiting for the CarPlay map'), mapX + mapW / 2, y + h / 2, Math.min(24, mapW / 16), C.dim, {literal: true, align: 'center'});
+            else {
+                const why = MAP_WHY[mapState] || ['Waiting for the CarPlay map'], size = Math.min(24, mapW / 16);
+                cv.text(fit(cv, translate(why[0]), size, mapW - 32, {literal: true}), mapX + mapW / 2, y + h / 2 - (why[1] ? size * 0.7 : 0), size, C.dim, {literal: true, align: 'center'});
+                if (why[1]) cv.text(fit(cv, translate(why[1]), size * 0.75, mapW - 32, {literal: true}), mapX + mapW / 2, y + h / 2 + size * 0.9, size * 0.75, C.dim, {literal: true, align: 'center'});
+            }
             if (allowMovie) cv.video(VID, movie.x, y, movieW, h, 0);
             cv.fillRect(Math.max(mapX, movie.x) - 1, y, 2, h, C.edge);
         }

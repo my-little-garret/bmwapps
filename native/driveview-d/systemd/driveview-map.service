@@ -2,19 +2,24 @@
 [Unit]
 Description=MyTube central display CarPlay map receiver
 PartOf=driveview-d.service
-After=local-fs.target ufipc_daemon.service avbstreamhandler.service
+After=local-fs.target ufipc_daemon.service avbstreamhandler.service driveview-d.service
 RequiresMountsFor=/var/opt
 ConditionPathExists=/var/opt/driveview-d/state/map-enabled
 
 [Service]
 NotifyAccess=main
-User=nobody
-SupplementaryGroups=video mgu_ufipc
+# Root, like ytdec: the AVB join, the render node and the frame file handed to nobody (mgvf.cpp) need no
+# account the unit has not been seen to grant. The receiver retries the join itself (map_receiver.cpp).
+User=root
 NoNewPrivileges=true
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
 ExecStart=/var/opt/driveview-d/current/mytube-map
 ExecStopPost=-/bin/rm -f /dev/shm/mgu-video-mytube-map
 Restart=on-failure
-RestartSec=12
+RestartSec=3
 LimitCORE=1
 
 [Install]

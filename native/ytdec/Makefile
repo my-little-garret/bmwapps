@@ -1,7 +1,8 @@
 # ytdec: the video half of RideTube. README.md.
 #
 #   make test     host build + tests: NAL reader (from waze-on-cluster), index,
-#                 MGVF writer, pacing/seek/tail/eof on a fake decoder
+#                 MGVF writer, pacing/seek/tail/eof on a fake decoder; the map
+#                 receiver's states on a fake AVB bridge (test/map_receiver_test.sh)
 #   make target   head-unit binary build/target/ytdec, built in Docker with
 #                 the toolchain image in docker/ (Ubuntu 18.04: gcc 7.5,
 #                 glibc 2.27), linked against stubs of the unit's libmfxhw64,
@@ -32,6 +33,7 @@ all: test
 test: $(BUILD)/host/nal_reader_test $(BUILD)/host/player_test
 	$(BUILD)/host/nal_reader_test
 	$(BUILD)/host/player_test
+	CXX="$(CXX)" sh test/map_receiver_test.sh
 
 $(BUILD)/host/nal_reader_test: test/nal_reader_test.cpp src/nal_reader.cpp src/nal_reader.h
 	mkdir -p $(@D)

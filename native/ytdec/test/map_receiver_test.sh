@@ -1,0 +1,93 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Host test of the central-display map receiver (map/map_receiver.cpp) with a fake AVB bridge that
+# replays real stream-15 packets (test/map_fake/fake_avb.cpp) and a fake decoder
+# (test/map_fake/decoder_msdk.h). Checks the state line the app shows the reason from, the frame
+# file, and that a join that fails is retried in the same process.
+#
+#   sh test/map_receiver_test.sh            (from native/ytdec; CXX as for make test)
+set -eu
+CXX=${CXX:-c++}
+here=$(cd "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/run"
+bin="$work/mytube-map-host"
+$CXX -std=c++14 -O1 -Wall -Wextra -Werror -pthread \
+    -I"$here/test/map_fake" -I"$here/src" -I"$here/map" \
+    -DMAP_OUTPUT="\"$work/frame\"" -DMAP_STATUS_DIR="\"$work/run\"" \
+    -o "$bin" "$here/map/map_receiver.cpp" "$here/map/avb_source.cpp" "$here/map/rtp_h264.cpp" "$here/src/mgvf.cpp" \
+    "$here/test/map_fake/fake_avb.cpp"
+export FAKE_RTP="$here/test/data/stream15_start.rtp"
+
+fails=0
+# run <name> <seconds> <expected state> <frame: yes|no> [VAR=value ...]
+run() {
+    name=$1 secs=$2 want=$3 frame=$4
+    shift 4
+    rm -f "$work/frame" "$work/run/map-status"
+    env "$@" "$bin" 2>"$work/err" &
+    pid=$!
+    sleep "$secs"
+    got=$(sed -n 's/^state=\([a-z-]*\).*/\1/p' "$work/run/map-status" 2>/dev/null || true)
+    if [ -f "$work/frame" ]; then have=yes; else have=no; fi
+    alive=yes
+    kill -0 "$pid" 2>/dev/null || alive=no
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    if [ "$got" = "$want" ] && [ "$have" = "$frame" ] && [ "$alive" = yes ]; then
+        echo "ok   $name: state=$got, frame file $have"
+    else
+        echo "FAIL $name: state=$got (want $want), frame file $have (want $frame), running $alive"
+        sed 's/^/     /' "$work/err"
+        fails=$((fails + 1))
+    fi
+}
+
+run 'no stream from the phone'                3 no-stream   no  FAKE_SCENARIO=none
+run 'stream starts after the join'            3 showing     yes FAKE_SCENARIO=full
+run 'joined mid-stream: no SPS'               5 no-keyframe no  FAKE_SCENARIO=late
+run 'mid-stream, then the phone reconnects'  13 showing     yes FAKE_SCENARIO=reconnect
+run 'join fails: still retrying'              2 joining     no  FAKE_SCENARIO=full FAKE_JOIN_FAILS=1000
+run 'join fails twice, then the stream starts' 5 showing    yes FAKE_SCENARIO=startup FAKE_JOIN_FAILS=2 FAKE_START_MS=2600
+
+# the status file is replaced whole and is readable by the app (0644)
+FAKE_SCENARIO=none "$bin" 2>/dev/null & pid=$!
+sleep 2
+mode=$(stat -c %a "$work/run/map-status")
+line=$(cat "$work/run/map-status")
+kill "$pid"; wait "$pid" 2>/dev/null || true
+if [ "$mode" = 644 ] && echo "$line" | grep -Eq '^state=no-stream packets=0 nal=0 sps=0 pps=0 idr=0 frames=0 errors=0$'; then
+    echo "ok   status file: 0644, one line: $line"
+else
+    echo "FAIL status file: mode $mode, line '$line'"; fails=$((fails + 1))
+fi
+
+# the daemon's directory made after the receiver started (boot order): the line is written once it is there
+rmdir "$work/run" 2>/dev/null || rm -rf "$work/run"
+FAKE_SCENARIO=none "$bin" 2>/dev/null & pid=$!
+sleep 2
+mkdir -p "$work/run"
+sleep 2
+got=$(sed -n 's/^state=\([a-z-]*\).*/\1/p' "$work/run/map-status" 2>/dev/null || true)
+kill "$pid"; wait "$pid" 2>/dev/null || true
+if [ "$got" = no-stream ]; then
+    echo "ok   directory made later: state=$got written once it exists"
+else
+    echo "FAIL directory made later: state=$got"; fails=$((fails + 1))
+fi
+
+# a decoder that cannot start ends the process with its reason, for systemd to restart it
+rm -f "$work/run/map-status"
+set +e
+FAKE_SCENARIO=full FAKE_DECODER_INIT_FAIL=1 timeout 5 "$bin" 2>/dev/null
+code=$?
+set -e
+got=$(sed -n 's/^state=\([a-z-]*\).*/\1/p' "$work/run/map-status")
+if [ "$code" = 1 ] && [ "$got" = decoder-init-failed ]; then
+    echo "ok   decoder init failure: exit 1, state=$got"
+else
+    echo "FAIL decoder init failure: exit $code, state=$got"; fails=$((fails + 1))
+fi
+
+[ "$fails" = 0 ] && echo "map_receiver_test: all checks passed" || { echo "map_receiver_test: $fails failed"; exit 1; }

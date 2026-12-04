@@ -403,6 +403,7 @@ async function appFrames() {
     process.env.MGU_YT_SOCKET = sock;
     process.env.MGU_RENDERD_FILE = file;
     const mapFile = process.env.MGU_YT_MAP = path.join(dir, 'mgu-video-mytube-map');
+    const mapStatus = process.env.MGU_YT_MAP_STATUS = path.join(dir, 'map-status');
     const vfile = process.env.MGU_YT_VIDEO = path.join(dir, 'mgu-video-driveview');
     const { headUnit } = require('./hu-stub');
     const hu = headUnit(stage, { dataDir: dir, fresh: true, image: () => Promise.resolve(), log: quiet });
@@ -658,6 +659,25 @@ async function appFrames() {
         const half = Math.floor(pl.w / 2);
         assert.deepStrictEqual(frame().vrect, [half, 0, pl.w - half, pl.h]);
         assert.strictEqual(frame().mapRect, null, 'no fabricated map while waiting');
+        { // why the half is empty: the receiver's state line (service 0.1.8+), read once a second; none or unknown: the plain wait
+            const RP = require(path.join(hu.kitDir, 'record')).Recorder.prototype, otx = RP.text, seen = [];
+            RP.text = function (str) { seen.push(String(str)); return otx.apply(this, arguments); };
+            const shows = async (line, want) => {
+                if (line === null) { try { fs.unlinkSync(mapStatus); } catch (e) { /* none yet */ } } else fs.writeFileSync(mapStatus, line + '\n');
+                await sleep(1300); seen.length = 0; await hu.loopFn();
+                want.forEach((w) => assert.ok(seen.indexOf(w) >= 0, String(line) + ': "' + w + '" in ' + seen.join('|')));
+            };
+            try {
+                await shows(null, ['Waiting for the CarPlay map']);
+                await shows('state=no-keyframe packets=39 nal=8 sps=0 pps=0 idr=0 frames=0 errors=0',
+                    ['Missed the start of the CarPlay map', 'Disconnect CarPlay and connect it again']);
+                await shows('state=no-stream packets=0 nal=0 sps=0 pps=0 idr=0 frames=0 errors=0',
+                    ['The phone sends no CarPlay map', 'Shown only while the phone sends a cluster map (Maps on cluster)']);
+                await shows('state=joining', ['Connecting to the CarPlay map']);
+                await shows('state=decoder-init-failed', ['Could not decode the CarPlay map']);
+                await shows('state=something-new', ['Waiting for the CarPlay map']);
+            } finally { RP.text = otx; try { fs.unlinkSync(mapStatus); } catch (e) { /* gone */ } }
+        }
         fs.writeFileSync(mapFile, Buffer.alloc(128));
         await sleep(350); await hu.loopFn();
         assert.deepStrictEqual(frame().mapRect, [0, 0, half, pl.h]);

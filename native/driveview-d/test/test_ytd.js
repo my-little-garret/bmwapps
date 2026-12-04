@@ -4463,7 +4463,7 @@ async function main() {
             fs.writeFileSync(hctl, 'hostile');
             let posted = 0;
             const x = hd({ reportUrl: 'http://127.0.0.1:1', ytRequest: async () => { posted++; return { status: 200, body: '{"id":"ABC123"}' }; } });
-            const receiver = 'subscribed packets=39 nal=8 sps=1 pps=1 idr=1 frames=0 errors=0';
+            const receiver = 'state=no-keyframe packets=39 nal=8 sps=0 pps=0 idr=0 frames=0 errors=0';
             x.opts.mapSystemctl = (cmd, args, opts, done) => {
                 assert.strictEqual(cmd, 'systemctl');
                 assert.deepStrictEqual(args.slice(0, 2), ['show', 'driveview-map.service']);

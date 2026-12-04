@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A second, receive-only AVB subscriber for the central display.
+//
+// The phone sends SPS, PPS and an IDR only when its cluster stream starts (waze-on-cluster PATCH.md
+// "Keyframe cadence"), so this stays joined: a failed join is retried in-process every second, as
+// waze-on-cluster's render does, instead of exiting and waiting out a service restart while the
+// stream's only keyframes go by. What it sees goes to the app as one status line (state=...), so the
+// split screen can say why there is no map: no join yet, no stream from the phone (CarPlay not
+// patched for a cluster display), or a stream joined after its start (no keyframe until the phone
+// reconnects).
 #include "avb_source.h"
 #include "rtp_h264.h"
 #include "decoder_msdk.h"
@@ -12,14 +20,32 @@
 #include <cstdlib>
 #include <cstring>
 #include <cstddef>
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
 namespace {
-constexpr char output[] = "/dev/shm/mgu-video-mytube-map";
+// The paths are the unit's; the host test (test/map_receiver_test.sh) builds with its own.
+#ifndef MAP_OUTPUT
+#define MAP_OUTPUT "/dev/shm/mgu-video-mytube-map"
+#endif
+#ifndef MAP_STATUS_DIR
+#define MAP_STATUS_DIR "/run/driveview-d"
+#endif
+constexpr char output[] = MAP_OUTPUT;
+// driveview-d's RuntimeDirectory (root, 0755): the app reads it, only its owner (root) writes it.
+constexpr char status_dir[] = MAP_STATUS_DIR;
+constexpr char status_file[] = MAP_STATUS_DIR "/map-status";
+constexpr char status_tmp[] = MAP_STATUS_DIR "/.map-status.tmp";
 constexpr unsigned width = 816, height = 360;
+// A stream is live while packets keep coming; one that resumes after this much silence is a new
+// stream, which opens with its SPS.
+constexpr auto kSilence = std::chrono::seconds(3);
+// Packets this long without an SPS: the stream began before we joined.
+constexpr auto kNoKeyframe = std::chrono::seconds(3);
 volatile sig_atomic_t stopping = 0;
 void stop(int) { stopping = 1; }
 
@@ -41,16 +67,37 @@ void notify(const std::string &status)
            offsetof(sockaddr_un, sun_path) + len + (*path == '/'));
     close(sock);
 }
+
+// The same line for the app, replaced whole (rename) so it never reads half of one. Only into
+// driveview-d's own root-owned directory; nothing when it is not there (the daemon is not running).
+void publish(const std::string &status)
+{
+    struct stat st;
+    if (lstat(status_dir, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != geteuid()) return;
+    int fd = open(status_tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (fd < 0) return;
+    const std::string line = status + "\n";
+    const bool ok = write(fd, line.data(), line.size()) == (ssize_t)line.size();
+    fchmod(fd, 0644);
+    close(fd);
+    if (!ok || rename(status_tmp, status_file) != 0) unlink(status_tmp);
+}
+
+void report(const std::string &status)
+{
+    notify(status);
+    publish(status);
+}
 }
 
 int main()
 {
     std::signal(SIGTERM, stop);
     std::signal(SIGINT, stop);
-    notify("starting");
+    report("state=starting");
     int queue[2];
     if (socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, queue) < 0) {
-        notify("queue-failed");
+        report("state=queue-failed");
         return 1;
     }
     int capacity = 512 * 1024;
@@ -59,17 +106,25 @@ int main()
     woc::RtpH264 rtp;
     woc::Decoder decoder;
     ytdec::Mgvf frames;
-    std::string err, warning;
-    if (!source.start("media_transport.avb_streaming.15", [&](const uint8_t *p, size_t n) {
-            if (n <= 65535) send(queue[1], p, n, MSG_DONTWAIT | MSG_NOSIGNAL);
-        }, &err)) {
-        notify("subscribe-failed");
-        std::fprintf(stderr, "%s\n", err.c_str());
-        return 1;
-    }
-    bool ready = false, failed = false;
+    std::string err, warning, joinError;
     using Clock = std::chrono::steady_clock;
+    bool joined = false;
+    auto nextJoin = Clock::now();
+    const auto join = [&]() {
+        std::string e;
+        joined = source.start("media_transport.avb_streaming.15", [&](const uint8_t *p, size_t n) {
+            if (n <= 65535) send(queue[1], p, n, MSG_DONTWAIT | MSG_NOSIGNAL);
+        }, &e);
+        if (!joined && e != joinError) std::fprintf(stderr, "%s (retrying every second)\n", e.c_str());
+        joinError = joined ? std::string() : e;
+        nextJoin = Clock::now() + std::chrono::seconds(1);
+    };
+    join();
+    bool ready = false, failed = false;
     auto lastFrame = Clock::now(), nextStatus = lastFrame;
+    // The live stream: when its first packet came, when the latest did, whether its SPS has.
+    Clock::time_point streamStart, lastPacket;
+    bool live = false, streamSps = false;
     uint64_t frameCount = 0, decodeErrors = 0;
     bool sps = false, pps = false, idr = false;
     std::string lastStatus;
@@ -94,6 +149,7 @@ int main()
         if (!end) {
             const auto type = p[0] & 31;
             sps |= type == 7;
+            streamSps |= type == 7;
             pps |= type == 8;
             idr |= type == 5;
             if (au.size() + n + 4 > woc::RtpH264::kMaxFuBytes) drop = true;
@@ -121,31 +177,50 @@ int main()
     pollfd fd = {queue[0], POLLIN, 0};
     uint8_t packet[65536];
     while (!stopping && !failed) {
-        int r = poll(&fd, 1, rtp.has_open_vcl_au() ? 15 : 500);
+        int r = poll(&fd, 1, rtp.has_open_vcl_au() ? 15 : joined ? 500 : 250);
         if (r < 0 && errno == EINTR) continue;
         if (r < 0 || fd.revents & (POLLERR | POLLHUP | POLLNVAL)) { failed = true; break; }
+        auto now = Clock::now();
         if (r == 0) rtp.flush_au(nal);
         else {
             ssize_t n = recv(queue[0], packet, sizeof packet, 0);
-            if (n > 0) rtp.push(packet, static_cast<size_t>(n), nal);
+            if (n > 0) {
+                if (!live || now - lastPacket >= kSilence) {
+                    // A new stream (or the first we see): it should open with its SPS.
+                    live = true;
+                    streamStart = now;
+                    streamSps = false;
+                }
+                lastPacket = now;
+                rtp.push(packet, static_cast<size_t>(n), nal);
+            }
         }
-        auto now = Clock::now();
-        if (now >= nextStatus) {
-            std::string status = "subscribed packets=" + std::to_string(source.packets()) +
-                " nal=" + std::to_string(rtp.stats().nals) + " sps=" + std::to_string(sps) +
-                " pps=" + std::to_string(pps) + " idr=" + std::to_string(idr) +
-                " frames=" + std::to_string(frameCount) + " errors=" + std::to_string(decodeErrors);
-            if (status != lastStatus) { notify(status); lastStatus = status; }
-            nextStatus = now + std::chrono::seconds(5);
-        }
+        now = Clock::now();
+        if (!joined && now >= nextJoin) join();
+        if (live && now - lastPacket >= kSilence) live = false;
         if (ready && now - lastFrame > std::chrono::seconds(10)) {
             // Never leave an outdated location on screen after the phone goes away.
             frames.close();
             unlink(output);
             ready = false;
         }
+        if (now >= nextStatus || failed) {
+            const char *state = !joined ? "joining"
+                : ready ? "showing"
+                : !live ? "no-stream"
+                : !streamSps && now - streamStart >= kNoKeyframe ? "no-keyframe"
+                : "decoding";
+            std::string status = std::string("state=") + state + " packets=" + std::to_string(source.packets()) +
+                " nal=" + std::to_string(rtp.stats().nals) + " sps=" + std::to_string(sps) +
+                " pps=" + std::to_string(pps) + " idr=" + std::to_string(idr) +
+                " frames=" + std::to_string(frameCount) + " errors=" + std::to_string(decodeErrors);
+            if (status != lastStatus) { report(status); lastStatus = status; }
+            // the daemon's directory came (or came back) after the line was written: write it again
+            else if (access(status_file, F_OK) != 0) publish(status);
+            nextStatus = now + std::chrono::seconds(1);
+        }
     }
-    if (failed) notify(failure);
+    if (failed) report(std::string("state=") + failure);
     source.stop();
     if (ready) unlink(output);
     close(queue[0]);
