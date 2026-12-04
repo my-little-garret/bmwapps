@@ -669,9 +669,12 @@ async function appFrames() {
         assert.deepStrictEqual(frame().mapRect, [half, 0, pl.w - half, pl.h]);
         assert.deepStrictEqual(frame().vrect, [0, 0, half, pl.h]);
         assert((playTarget().x + playTarget().w) * pl.scale + pl.ox <= half, 'map-right: controls stay on the movie side');
+        const interruptions = () => ['pause', 'stop', 'play'].map((cmd) => d.cmds(cmd).length);
+        const beforePodcast = interruptions();
         hu.ctx.settings.set('video_driving', false);
         await sleep(300); await hu.loopFn();
         assert.ok(!frame().vrect, 'setting off: no video while driving again');
+        assert.deepStrictEqual(interruptions(), beforePodcast, 'switching to podcast mode keeps audio playing');
         assert.strictEqual(frame().mapRect, null, 'driving off removes the map even while the frame file exists');
         assert.strictEqual(d.cmds('hello').slice(-1)[0].splitMap, false, 'the receiver stops immediately');
         assert.strictEqual(hu.ctx.settings.get('screen_split'), 'map-right', 'layout preference retained');
@@ -1704,7 +1707,7 @@ async function wp5Frames(x) {
     assert.ok(/^Video while driving/.test(vrow.label) && vrow.kind === 'toggle' && vrow.on === false, 'Video while driving first: ' + JSON.stringify(vrow));
     assert.strictEqual(disp.sheet.rows().length, hu.ctx.settings.schema.filter((s) => !s.hidden).length + 1, 'every setting there, then QR log (0.1.6)');
     assert.deepStrictEqual(uiOpened, [], 'not the HMI menu');
-    assert.deepStrictEqual(disp.sheet.rows()[1], { label: 'Screen split', value: 'Enable Video while driving first', disabled: true });
+    assert.deepStrictEqual(disp.sheet.rows()[1], { label: 'Screen split', disabled: true });
     disp.sheet.focus = 1; disp.sheet.press();
     assert.strictEqual(disp.sheet.open, null, 'a disabled split row cannot open with the controller');
     disp.sheet.focus = 0; disp.sheet.choose();

@@ -123,7 +123,7 @@ function listSheet(settings, title, opts) {
                 const cur = settings.get(this.open.key);
                 return values(this.open).map((v) => ({ label: v[1], kind: 'radio', on: v[0] === cur }));
             }
-            return schema.map((s) => (locked(s) ? { label: s.label, value: s.disabledHint, disabled: true } : s.type === 'bool'
+            return schema.map((s) => (locked(s) ? { label: s.label, disabled: true } : s.type === 'bool'
                 ? { label: s.label, kind: 'toggle', on: !!settings.get(s.key) }
                 : { label: s.label, value: settings.display(s.key), kind: values(s) ? 'more' : null }))
                 .concat(extra().map((x) => ({ label: x.label, value: x.value, kind: 'more' })));

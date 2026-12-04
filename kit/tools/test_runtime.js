@@ -377,7 +377,7 @@ function rideTubeStrings() {
     const spec = JSON.parse(read('apps/mytube/app.json'));
     add(spec.title);
     for (const sc of spec.screens) { if (sc.title) add(sc.title); (sc.buttons || []).forEach((b) => add(b[1])); (sc.items || []).forEach((it) => it[2] && add(it[2])); }
-    for (const s of spec.settings) { add(s.label); if (s.disabledHint) add(s.disabledHint); (s.options || []).forEach((o) => { if (s.key !== 'language') add(o[1]); }); }
+    for (const s of spec.settings) { add(s.label); (s.options || []).forEach((o) => { if (s.key !== 'language') add(o[1]); }); }
     // the kit's drawn settings sheet
     ['Settings', 'Done', 'Back', 'Version'].forEach(add);
     return [...out];
