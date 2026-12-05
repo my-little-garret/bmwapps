@@ -563,8 +563,13 @@ def build(app_id, language='en', preview_only=False):
         if app_id == 'dtc_scanner':
             shutil.copy(os.path.join(KIT, 'localization', 'fonts', 'diagnostic-zh-CN.json'),
                         os.path.join(src, 'javascript', 'kit', 'fonts', 'cjk.json'))
-    if app_id == 'driveview':   # its Language setting offers Chinese and Korean in every build: the UI atlases and the title font
-        for source, target in (('ridetube-zh-CN.json', 'cjk.json'), ('cjk-titles.json', 'cjk-titles.json'), ('korean.json', 'korean.json')):
+    if app_id == 'driveview':
+        # MyTube speaks English (US) and Korean only (0.1.18): the Korean atlas and the title font for Chinese and
+        # Japanese titles; no Chinese UI atlas (a title's Han characters draw with cjk-titles, kit/runtime/fonts.js)
+        cjk = os.path.join(src, 'javascript', 'kit', 'fonts', 'cjk.json')
+        if os.path.exists(cjk):
+            os.remove(cjk)
+        for source, target in (('cjk-titles.json', 'cjk-titles.json'), ('korean.json', 'korean.json')):
             with open(os.path.join(KIT, 'localization', 'fonts', source), encoding='utf-8') as f:
                 atlas = json.load(f)
             # sizes over 4096 rows never ship: mgu-render refuses them (kit/runtime/fonts.js skips them too)

@@ -57,7 +57,7 @@ const IFACE_RE = /^[A-Za-z0-9_.-]{1,15}$/;
 const GEMINI_KEY_RE = /^AIza[0-9A-Za-z_-]{35}$/;   // a Gemini API key pasted on the phone: saved for the video summary, never searched
 const Q_MAX = 200, TEXT_MAX = 2048, BODY_MAX = 16 * 1024, LINE_MAX = 4096, FAIL_MAX = 10;
 const ASK_MS = 5000;
-const LANGS = ['en', 'fr', 'nl', 'de', 'es', 'it', 'pt', 'ru', 'zh-CN', 'ko'];   // MyTube's languages (the app's catalogs)
+const LANGS = ['en', 'ko'];   // MyTube's languages (the app's catalogs: English (US) and Korean since 0.1.13)
 // the hosts a pasted link may name, and the paths that carry a video id
 const HOSTS = ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be', 'www.youtube-nocookie.com', 'youtube-nocookie.com'];
 const ID_PATHS = ['shorts', 'live', 'embed', 'v'];

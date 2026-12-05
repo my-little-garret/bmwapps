@@ -122,10 +122,14 @@ function mapWhy(state, cp) {
 // '' for an older line.
 // service 0.1.12+: the map's direction on the same line: up=heading deg=<the disc's heading> pic=north (turned: the
 // frame is a disc, ahead up) or pic=ahead (the phone's picture is heading-up already: shown as sent). null: not turned.
+// service 0.1.13: fill=<W>x<H> on it: the frame is the half's own size (filling it), turned about the car with the labels
+// upright, or the bird's-eye view cropped to it - drawn over the whole half.
 function mapTurn(line) {
     const m = /(?:^|\s)up=heading deg=(\d{1,3}|-) pic=(north|ahead)(?:\s|$)/.exec(String(line || ''));
-    if (!m || m[2] !== 'north') return null;
-    return { deg: m[1] === '-' ? null : Number(m[1]) % 360 };
+    if (!m) return null;
+    const fill = /(?:^|\s)fill=\d{2,4}x\d{2,4}(?:\s|$)/.test(String(line));
+    if (m[2] !== 'north' && !fill) return null;
+    return { deg: m[2] === 'north' && m[1] !== '-' ? Number(m[1]) % 360 : null, fill: fill, turned: m[2] === 'north' };
 }
 function mapDiag(line) {
     const f = {};
@@ -139,6 +143,8 @@ function mapDiag(line) {
 const GUIDE = process.env.MGU_YT_GUIDE || '/run/driveview-d/guide';
 const MAP_ASPECT = 1088 / 480;                            // the cluster map's picture (Maps on cluster): the bands above and below it are free
 const GUIDE_COL = 340;                                    // the turned map's disc leaves the card at least this much of the half
+// Map size (heading-up, service 0.1.13): the receiver's zoom, frame pixels per picture pixel for a 720-pixel-high half
+const MAP_ZOOM = { wide: 1.4, normal: 1.8, close: 2.3 };
 const GUIDE_STR = (v) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 160) : undefined);
 const GUIDE_NUM = (v, lo, hi) => (typeof v === 'number' && isFinite(v) && v >= lo && v <= hi ? v : undefined);
 function guideMan(m) {
@@ -238,14 +244,19 @@ mgu.run({
         const news = require('./news'), newsAt = news.due(settings.get('seen_series'), fs.existsSync(settings.file), APP_VERSION);
         let newsDue = newsAt.show, newsFrom = 'home';
         if (settings.get('seen_series') !== newsAt.seen) settings.set('seen_series', newsAt.seen);
-        // the Language setting: a catalog the package has, else Auto: the car's HMI language when there is a catalog
-        // for it (ru_RU, zh_CN, fr_FR, nl_NL...), else the package's own (English; a zh-CN build's Chinese)
+        // the Language setting: English (US) or Korean (0.1.18: the only catalogs left). A setting saved by an older
+        // release - Auto, or a language no longer carried - becomes Korean, or English on a car set to English
         const pickLanguage = () => {
             const want = settings.get('language') || 'ko', have = languages();
-            if (want !== 'auto') return have.indexOf(want) >= 0 ? want : BAKED;
-            const hmi = String((ctx.hmiLanguage && ctx.hmiLanguage()) || ''), tag = /^zh_CN/.test(hmi) ? 'zh-CN' : /^[a-z]{2}(?=[_-]|$)/.test(hmi) ? hmi.slice(0, 2) : null;
-            return tag && have.indexOf(tag) >= 0 ? tag : BAKED;
+            if (want === 'en' || (want !== 'auto' && have.indexOf(want) >= 0)) return want;
+            const hmi = String((ctx.hmiLanguage && ctx.hmiLanguage()) || '');
+            return want === 'auto' && /^en(?=[_-]|$)/.test(hmi) ? 'en' : have.indexOf('ko') >= 0 ? 'ko' : BAKED;
         };
+        if (settings.get('language') !== undefined && settings.get('language') !== 'en' && settings.get('language') !== 'ko') {
+            const was = settings.get('language');
+            settings.set('language', pickLanguage());
+            log.info('language ' + was + ' is no longer carried: ' + settings.get('language'));
+        }
         setLanguage(pickLanguage());
         // Older releases treated a saved driving toggle as consent. New installations and
         // interrupted consent screens persist a separate answer before enabling split view.
@@ -1001,28 +1012,46 @@ mgu.run({
         const guideOn = () => settings.get('map_guide') !== false;
         // the heading-up map (0.1.17, service 0.1.12): the car's heading from its own position (heading.js) and its speed,
         // sent while the split map shows with Map direction on Direction of travel; the receiver turns the picture
-        // (unless it is heading-up already) and its line says so (mapTurn): then the map is a disc at the half's outer edge
+        // (unless it is heading-up already) and its line says so (mapTurn). 0.1.18 (service 0.1.13): with the half's size
+        // and the Map scale, its frame fills the half, turned about the car, the names upright; an older service: a disc
         const mapUp = () => settings.get('map_up') !== 'north';
+        const mapZoom = () => MAP_ZOOM[settings.get('map_zoom')] || MAP_ZOOM.normal;
         let mapOn = false, mapTurned = null, mapViewSent = '', mapViewAt = 0, mapLineAt = 0, mapConn = false;
+        // the map half's size on the screen (pixels), as pictures() lays it out: the receiver makes its frame that size
+        function mapHalf() {
+            // (the full player: drawn in screen pixels where the kit runs the screen - the frame drawn last says so)
+            const pl = ctx.display && ctx.display.place, s = (pl && pl.scale) || 1, full = !!(pl && pl.full && mode === 'player' && last && last.own);
+            const total = full ? pl.w : BOX.w, half = Math.floor(total / 2), side = splitLayout();
+            const w = side === 'map-left' ? half : total - half, h = full ? pl.h : BOX.h;
+            const k = full ? 1 : s;
+            return { w: Math.round(w * k / 2) * 2, h: Math.min(720, Math.round(h * k / 2) * 2) };
+        }
         const heading = startHeading(ctx, log, { wanted: () => mapOn && mapUp(), kmh: () => parked.speed() });
         function sendMapView() {
             if (model.connected !== mapConn) { mapConn = model.connected; mapViewSent = ''; }   // a new connection: said again
             if (!model.connected || model.noMapView || Date.now() - mapViewAt < 500) return;
             mapViewAt = Date.now();
-            // no heading yet (not driven since, or no position in this car): the map as sent, not a disc turned nowhere
-            const h = mapOn && mapUp() ? heading.heading() : null, up = typeof h === 'number' ? 'heading' : 'north', deg = up === 'heading' ? h : null;
-            const kmh = up === 'heading' ? parked.speed() : null;
-            const key = up + ' ' + (typeof deg === 'number' ? Math.round(deg * 10) : '-') + ' ' + (typeof kmh === 'number' ? Math.round(kmh / 5) : '-');
+            // Direction of travel: the half's size with it, so the receiver's frame fills the half (0.1.18). No heading yet
+            // (not driven since, or no position in this car): deg null - the receiver fills the half north-up about the car,
+            // and turns it once a heading comes
+            const h = mapOn && mapUp() ? heading.heading() : null, up = mapOn && mapUp() ? 'heading' : 'north', deg = typeof h === 'number' ? h : null;
+            const kmh = deg !== null ? parked.speed() : null;
+            const half = up === 'heading' ? mapHalf() : null, zoom = up === 'heading' ? mapZoom() : null;
+            const key = up + ' ' + (typeof deg === 'number' ? Math.round(deg * 10) : '-') + ' ' + (typeof kmh === 'number' ? Math.round(kmh / 5) : '-') +
+                (half ? ' ' + half.w + 'x' + half.h + ' ' + zoom : '');
             if (key === mapViewSent) return;
             if (mapViewSent.split(' ')[0] !== up) log.info('central display map: direction ' + (up === 'heading' ? 'of travel' : 'as sent') + ' (' + JSON.stringify(heading.status().state) + ')');
             mapViewSent = key;
-            model.send({ cmd: 'map_view', up: up, deg: typeof deg === 'number' ? deg : null, kmh: typeof kmh === 'number' ? kmh : null });
+            model.send(Object.assign({ cmd: 'map_view', up: up, deg: typeof deg === 'number' ? deg : null, kmh: typeof kmh === 'number' ? kmh : null },
+                half ? { w: half.w, h: half.h, zoom: zoom } : {}));
         }
         const gpu = () => (ctx.display && ctx.display.gpu && ctx.display.gpu.native ? ctx.display.gpu : null);
         function sync() {
             const shown = ui.isVisible('VIEW') && (!ui.hasFocus || ui.hasFocus('VIEW'));
             const want = mode === 'player' && shown && !noVideo();
             model.setWantVideo(want);
+            // the phone's hotspot joined again by the service while MyTube is on screen (its page or its menu), the setting on
+            model.setUplink(settings.get('net_auto') !== false, shown || ui.isVisible('MAIN'));
             // the file ytdec writes; a new one (ytdec restarted) is named to the renderer again
             let cur = null;
             if (want && (model.state === 'playing' || model.state === 'paused')) {
@@ -1047,8 +1076,9 @@ mgu.run({
                 mapLineAt = Date.now();
                 let t = null;
                 try { t = mapTurn(fs.readFileSync(MAP_STATUS, 'utf8').slice(0, 400)); } catch (e) { t = null; }
-                if (!!t !== !!mapTurned) log.info('central display map: ' + (t ? 'turned, ahead up' : 'as the phone sends it'));
-                if (!!t !== !!mapTurned || (t && mapTurned && t.deg !== mapTurned.deg)) dirty = true;
+                const said = (x) => (!x ? 'as the phone sends it' : (x.turned ? 'turned, ahead up' : 'heading-up as sent') + (x.fill ? ', filling the half' : ''));
+                if (said(t) !== said(mapTurned)) log.info('central display map: ' + said(t));
+                if (said(t) !== said(mapTurned) || (t && mapTurned && t.deg !== mapTurned.deg)) dirty = true;
                 mapTurned = t;
             } else if (!mapOn || nextMap === null) { if (mapTurned) dirty = true; mapTurned = null; }
             // no map yet: what the receiver sees, read once a second, for the half's message
@@ -1911,6 +1941,48 @@ mgu.run({
                 }
             }
         }
+        // No internet (service 0.1.13, the MGU Store's uplink offline): a strip saying so, top centre (cx, y), at most maxW
+        // wide, with Connect when the phone's hotspot the car last went online through can be joined again (tg: its
+        // target; none: no button - the service joins it by itself while MyTube is on screen, with the setting on).
+        // false: nothing to say
+        function drawNet(cv, cx, y, maxW, tg, k) {
+            const u = model.uplink;
+            if (!model.connected || model.noUplink || !u || !u.uplink || u.online) return false;
+            k = k || 1;
+            const ask = model.uplinkAsk, now = Date.now(), name = u.target || '';
+            const asking = ask && ask.ok === null && now - ask.at < 15000, failed = ask && ask.ok === false && now - ask.at < 60000;
+            let t, btn = null;
+            if (u.wifi === 'off') t = whole('No internet - Wi-Fi is off in the MGU Store');
+            else if (!u.target) t = whole('No internet - pick the phone\'s hotspot once in the MGU Store (Wi-Fi)');
+            else if (u.joining || asking) t = whole('No internet - joining {name}...', { name });
+            else {
+                t = whole(failed ? 'Could not join {name} - is the phone\'s hotspot on?' : 'No internet - join the phone\'s hotspot {name}?', { name });
+                if (tg) btn = whole('Connect');
+            }
+            const s = 26 * k, h = 64 * k, bw = btn ? cv.textWidth(btn, s, LITB) + 56 * k : 0, gap = btn ? bw + 12 * k : 0;
+            const tw = Math.max(40, Math.min(maxW - 40 * k - gap, cv.textWidth(t, s, LIT))), w = tw + 40 * k + gap, x = cx - w / 2;
+            cv.roundRect(x, y, w, h, h / 2, '#4a3a10');
+            cv.text(fit(cv, t, s, tw, LIT), x + 20 * k, y + h / 2 + 9 * k, s, '#ffd27a', LIT);
+            if (btn) {
+                const bh = h - 14 * k, bx = x + w - bw - 7 * k, by = y + 7 * k, f = focusKey === 'net:connect';
+                cv.roundRect(bx, by, bw, bh, bh / 2, f ? '#ffffff' : C.accent);
+                cv.text(btn, bx + bw / 2, by + bh / 2 + 9 * k, s, f ? '#0f0f0f' : '#ffffff', { literal: true, font: 'bold', align: 'center' });
+                tg(bx, y, bw, h, () => { log.info('internet: Connect pressed'); model.connectUplink(); dirty = true; }, 'net:connect', h / 2);
+            }
+            return true;
+        }
+        // a compass of radius r at (cx, cy) for a map turned so that heading deg is up: the red needle points north, an N
+        // at its tip (upright)
+        function compass(cv, cx, cy, r, deg) {
+            const a = -deg * Math.PI / 180, nx = Math.sin(a), ny = -Math.cos(a), px = -ny, py = nx, L = r * 0.72, wd = r * 0.2;
+            cv.circle(cx, cy, r, '#000000a6');
+            cv.arc(cx, cy, r - 2, r, 0, 360, '#ffffff59');
+            cv.quad([[cx + nx * L, cy + ny * L], [cx + px * wd, cy + py * wd], [cx, cy], [cx - px * wd, cy - py * wd]], '#ff4d4d');
+            cv.quad([[cx - nx * L, cy - ny * L], [cx + px * wd, cy + py * wd], [cx, cy], [cx - px * wd, cy - py * wd]], '#e6e6e6');
+            cv.circle(cx, cy, r * 0.09, '#1a1a1a');
+            const tx = cx + nx * (r * 0.42) - px * (r * 0.42), ty = cy + ny * (r * 0.42) - py * (r * 0.42);
+            cv.text('N', tx, ty + r * 0.15, r * 0.42, '#ffffff', { literal: true, font: 'bold', align: 'center' });
+        }
         function pictures(cv, movie, y, h, allowMovie, sidePanel) {
             const movieW = movie.w - (sidePanel || 0);
             if (!movie.mapW) {
@@ -1921,7 +1993,12 @@ mgu.run({
             cv.fillRect(mapX, y, mapW, h, C.bg);
             let gx = mapX, gw = mapW;   // where the card goes: the half, or beside the disc
             const S = Math.min(h, mapW - GUIDE_COL);
-            if (mapIno !== null && mapTurned && S >= h * 0.7) {
+            if (mapIno !== null && mapTurned && mapTurned.fill) {
+                // the receiver's frame is the half's own size (service 0.1.13): the whole half, the card over it; a compass
+                // in the corner away from the card where north is (north-up until the heading comes: deg null)
+                cv.video(MAP_ID, mapX, y, mapW, h, 0);
+                if (mapTurned.turned) compass(cv, mapX + mapW - Math.min(58, h * 0.1), y + Math.min(58, h * 0.1), Math.min(38, h * 0.066), mapTurned.deg || 0);
+            } else if (mapIno !== null && mapTurned && S >= h * 0.7) {
                 // turned: the disc (a square frame, the half's background around it) at the half's outer edge, the card
                 // in the room left between it and the movie (GUIDE_COL at least); a small N on its rim where north is
                 const left = mapX < movie.x, dx = left ? mapX : mapX + mapW - S, dy = y + (h - S) / 2;
@@ -1972,6 +2049,7 @@ mgu.run({
             else if (!cv.place || !gpu()) mid = translate('The picture needs the GPU renderer (mgu-render) - the sound plays');
             else if (!videoShown) mid = translate('Starting the picture...');
             if (model.state === 'paused' && !mid) { cv.circle(cx, cy, 60, '#000000a0'); cv.arc(cx, cy, 57, 60, 0, 360, '#ffffff50'); tri(cv, cx + 5, cy, 46, '#ffffff'); }
+            drawNet(cv, cx, BOX.y + 104, movie.w - 40, cv.own ? (x, y, w, h, run, key, r) => cv.target(x, y, w, h, run, key, r) : null, 0.85);
             if (mid) {
                 if (model.state === 'paused') { cv.circle(cx, cy - 40, 46, '#000000a0'); tri(cv, cx + 4, cy - 40, 36, '#ffffff'); }
                 cv.text(fit(cv, mid, 34, movie.w - 50, LIT), cx, BOX.y + BOX.h / 2 + (model.state === 'paused' ? 50 : 12), 34, '#ffffff', { literal: true, align: 'center' });
@@ -2043,7 +2121,8 @@ mgu.run({
             for (; i < words.length; i++) { const t = l1 ? l1 + ' ' + words[i] : words[i]; if (l1 && cv.textWidth(t, 44, LITB) > tw) break; l1 = t; }
             [fit(cv, l1, 44, tw, LITB), fit(cv, words.slice(i).join(' '), 44, tw, LITB)].filter(Boolean).forEach((l, k) => cv.text(l, tx, ay + 84 + k * 52, 44, '#ffffff', LITB));
             const chap = model.chapter();
-            if (chap) cv.text(fit(cv, chap, 28, tw, LIT), tx, ay + ah - 6, 28, C.violet, LIT);
+            // no internet: the strip at the title block's foot, instead of the chapter (Connect: the phone's hotspot again)
+            if (!drawNet(cv, tx + tw / 2, ay + ah - 54, tw, tg, 0.85) && chap) cv.text(fit(cv, chap, 28, tw, LIT), tx, ay + ah - 6, 28, C.violet, LIT);
             // the bar
             const bw = SW - x0 - 60, tot = model.total, ex = model.extras && model.extras.id === model.id ? model.extras : null;
             const at = (ms) => x0 + Math.round(bw * Math.min(1, tot ? ms / tot : 0));
@@ -2287,6 +2366,8 @@ mgu.run({
             if (mid) cv.text(fit(cv, mid, 30, SW - 2 * LX, LIT), cx, model.state === 'preparing' || live || up || (model.state === 'error' && model.id) ? cy + 150 : cy + 10, 30, '#ffffff', { literal: true, align: 'center' });
             const help = mid && playbackHint(live && !gpu());
             if (help) cv.text(fit(cv, help, 24, SW - 2 * LX, LIT), cx, model.id ? cy + 196 : cy + 56, 24, C.amber, { literal: true, align: 'center' });
+            // no internet: the strip under the title (Connect: the phone's hotspot again)
+            drawNet(cv, cx, 112, SW - 2 * LX - 40, tg, 0.85);
             // bottom: the progress bar (the track, the part played, the scrubber) and the times; its target recorded
             // last (after Skip and Start over): the knob seeks there, so turning ends on it
             let barT = null;
@@ -2630,8 +2711,10 @@ mgu.run({
                     }
                     if (mode === 'player') drawPlayer(cv); else if (mode === 'channel') drawChannel(cv); else if (mode === 'results') drawResults(cv);
                     else if (mode === 'pl') drawPlaylists(cv); else if (mode === 'list') drawPlaylist(cv); else if (mode === 'logs') drawLogs(cv); else if (mode === 'clock') drawClock(cv); else if (mode === 'risk') drawRisk(cv); else if (mode === 'news') drawNews(cv); else if (PAGES[mode]) PAGES[mode](cv); else drawFeed(cv, isFeed(mode) ? mode : 'home');
+                    // no internet: the strip at the bottom (Connect: the phone's hotspot again), a note above it
+                    const netUp = browsing() && drawNet(cv, MID, H + (cv.own ? cv.extra : 0) - 96, W - RAIL_W - 80, cv.own ? (x, y, w, h, run, key, r) => cv.target(x, y, w, h, run, key, r) : null);
                     if (browsing() && note && now < note.until) {
-                        const nt = note.text, nw = cv.textWidth(nt, 26, LIT) + 60, ny = H + (cv.own ? cv.extra : 0) - 96;
+                        const nt = note.text, nw = cv.textWidth(nt, 26, LIT) + 60, ny = H + (cv.own ? cv.extra : 0) - 96 - (netUp ? 76 : 0);
                         cv.roundRect(MID - nw / 2, ny, nw, 64, 32, '#4a3a10');
                         cv.text(nt, MID, ny + 42, 26, '#ffd27a', { literal: true, align: 'center' });
                     }

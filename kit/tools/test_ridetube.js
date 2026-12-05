@@ -95,6 +95,34 @@ async function clientAndModel() {
     assert.strictEqual(m.error, null, 'the answer is no error');
     m.onStoreProxy = null;
 
+    // (0.1.18) the internet (service 0.1.13's uplink.js): the hotspot setting and MyTube on screen told at hello and on
+    // a change only; its summary kept; Connect asked and answered; online again clears the answer; an older service
+    // answers unknown cmd uplink: nothing more sent, no error
+    m.setUplink(true, true);
+    d.send({ ev: 'hello', service: '0.1.13', caps: ['related', 'hist', 'health', 'ytdlp', 'proxy'] });
+    await lastIs(d, { cmd: 'uplink', auto: true, active: true }, 'told at hello, last');
+    const nUp = d.cmds('uplink').length;
+    assert.strictEqual(m.setUplink(true, true), false, 'unchanged: not sent again');
+    assert.ok(m.setUplink(true, false));
+    await lastIs(d, { cmd: 'uplink', auto: true, active: false }, 'off screen, told');
+    assert.strictEqual(d.cmds('uplink').length, nUp + 1);
+    d.send({ ev: 'uplink', uplink: true, online: false, via: null, wifi: 'idle', last: 'wifi', target: 'Phone', can: true, joining: false, auto: true });
+    await until(() => m.uplink && m.uplink.target === 'Phone', 2000, 'the uplink\'s summary');
+    assert.deepStrictEqual([m.uplink.online, m.uplink.can, m.uplink.wifi], [false, true, 'idle']);
+    assert.ok(m.connectUplink());
+    await lastIs(d, { cmd: 'uplink_connect' }, 'Connect');
+    assert.strictEqual(m.uplinkAsk.ok, null, 'asked, no answer yet');
+    d.send({ ev: 'uplink_connect', ok: false, error: 'no saved network' });
+    await until(() => m.uplinkAsk && m.uplinkAsk.ok === false, 2000, 'the refusal');
+    d.send({ ev: 'uplink', uplink: true, online: true, via: 'wifi', name: 'Phone', wifi: 'connected', target: 'Phone', can: true, joining: false, auto: true });
+    await until(() => m.uplink && m.uplink.online, 2000, 'online again');
+    assert.strictEqual(m.uplinkAsk, null, 'online: the answer gone');
+    d.send({ ev: 'error', msg: 'unknown cmd uplink' });
+    await until(() => m.noUplink, 2000, 'an older service');
+    assert.strictEqual(m.error, null, 'not an error to show');
+    assert.strictEqual(m.uplink, null);
+    assert.ok(!m.connectUplink() && !m.setUplink(false, true), 'nothing more sent');
+
     // the switch follows the Store until flipped (app.json default off: no proxy known yet)
     {
         const vals = { store_proxy: false }, fns = [], sent = [];
@@ -805,15 +833,19 @@ async function appFrames() {
             RP.text = function (str) { seen.push(String(str)); return otx.apply(this, arguments); };
             try {
                 assert.strictEqual(hu.ctx.settings.get('map_up'), 'heading', 'Direction of travel by default');
-                assert.deepStrictEqual(d.cmds('map_view').slice(-1)[0], { cmd: 'map_view', up: 'north', deg: null, kmh: null }, 'no heading yet: as sent');
+                // (0.1.18) no heading yet: heading-up all the same, deg null, with the half's size and the Map scale's zoom (the
+                // receiver fills the half north-up about the car until a heading comes)
+                const W2 = Math.round(half / 2) * 2, H2 = Math.min(720, Math.round(pl.h / 2) * 2);
+                await until(() => (d.cmds('map_view').slice(-1)[0] || {}).w === W2, 2000, 'the half\'s size sent');
+                assert.deepStrictEqual(d.cmds('map_view').slice(-1)[0], { cmd: 'map_view', up: 'heading', deg: null, kmh: null, w: W2, h: H2, zoom: 1.8 }, 'no heading yet: the half filled');
                 await until(() => car.posH, 3000, 'the position subscribed while the split map shows');
                 assert.strictEqual(car.posAt, 'de.bmw.infotainment.navigation.positioning.Positioning/Main_Instance');
                 car.posH({ latitude: 37.5, longitude: 127.0, coordinatesValid: true });
                 car.posH({ latitude: 37.5, longitude: 127.0002, coordinatesValid: true });
-                await until(() => (d.cmds('map_view').slice(-1)[0] || {}).up === 'heading', 2000, 'heading-up sent');
+                await until(() => typeof (d.cmds('map_view').slice(-1)[0] || {}).deg === 'number', 2000, 'the heading sent');
                 const mv = d.cmds('map_view').slice(-1)[0];
                 assert.ok(Math.abs(mv.deg - 90) < 1 && mv.kmh === 50, 'east at 50 km/h: ' + JSON.stringify(mv));
-                assert.ok(d.cmds('map_view').every((m) => Object.keys(m).every((k) => ['cmd', 'up', 'deg', 'kmh'].indexOf(k) >= 0)), 'never a coordinate to the service');
+                assert.ok(d.cmds('map_view').every((m) => Object.keys(m).every((k) => ['cmd', 'up', 'deg', 'kmh', 'w', 'h', 'zoom'].indexOf(k) >= 0)), 'never a coordinate to the service');
                 fs.writeFileSync(mapStatus, 'state=showing packets=9 nal=9 sps=1 pps=1 idr=1 frames=8 errors=0 rejoins=0 ki=7 woc=joined wocpk=9 up=heading deg=90 pic=north told=0\n');
                 await sleep(1300); seen.length = 0; await hu.loopFn();
                 const S = Math.min(pl.h, half - 340);   // (main.js GUIDE_COL: the card keeps 340 of the half)
@@ -823,13 +855,27 @@ async function appFrames() {
                 await sleep(1300); seen.length = 0; await hu.loopFn();
                 assert.deepStrictEqual(frame().mapRect, [0, 0, half, pl.h], 'the phone heading-up already: the whole half, as sent');
                 assert.ok(seen.indexOf('N') < 0, 'no north mark');
+                // (0.1.18, service 0.1.13) the frame is the half's size: drawn over the whole half, a compass in its corner
+                fs.writeFileSync(mapStatus, 'state=showing packets=9 nal=9 sps=1 pps=1 idr=1 frames=8 errors=0 rejoins=0 ki=7 woc=joined wocpk=9 up=heading deg=90 pic=north told=0 fill=' + W2 + 'x' + H2 + ' car=1 lbl=12\n');
+                await sleep(1300); seen.length = 0; await hu.loopFn();
+                assert.deepStrictEqual(frame().mapRect, [0, 0, half, pl.h], 'filled: the whole half');
+                assert.ok(seen.indexOf('N') >= 0, 'the compass');
+                fs.writeFileSync(mapStatus, 'state=showing packets=9 nal=9 sps=1 pps=1 idr=1 frames=8 errors=0 rejoins=0 ki=7 woc=joined wocpk=9 up=heading deg=90 pic=ahead told=4 fill=' + W2 + 'x' + H2 + ' car=0 lbl=0\n');
+                await sleep(1300); seen.length = 0; await hu.loopFn();
+                assert.deepStrictEqual(frame().mapRect, [0, 0, half, pl.h], 'the bird\'s-eye view cropped to the half');
+                assert.ok(seen.indexOf('N') < 0, 'heading-up as sent: no compass');
+                hu.ctx.settings.set('map_zoom', 'close');
+                await until(() => (d.cmds('map_view').slice(-1)[0] || {}).zoom === 2.3, 2000, 'Map scale Close-up: zoom 2.3');
+                hu.ctx.settings.set('map_zoom', 'normal');
                 hu.ctx.settings.set('map_up', 'north');
                 await until(() => (d.cmds('map_view').slice(-1)[0] || {}).up === 'north', 2000, 'As the phone sends it');
+                assert.deepStrictEqual(d.cmds('map_view').slice(-1)[0], { cmd: 'map_view', up: 'north', deg: null, kmh: null }, 'as sent: no size');
                 hu.ctx.settings.set('map_up', 'heading');
                 await until(() => (d.cmds('map_view').slice(-1)[0] || {}).up === 'heading', 2000, 'Direction of travel again');
             } finally { RP.text = otx; try { fs.unlinkSync(mapStatus); } catch (e) { /* gone */ } }
             await sleep(1100); await hu.loopFn();
             console.log('ok   (0.1.17) Map direction: heading and speed sent, the disc beside the card when turned, as sent otherwise');
+            console.log('ok   (0.1.18) Map direction: the half\'s size and zoom sent, the filled frame over the whole half with a compass');
         }
         const playTarget = () => disp.pageTargets.find(t => t.key === 'ov:play');
         assert(playTarget().x * pl.scale + pl.ox >= half, 'map-left: controls stay on the movie side');
@@ -1190,6 +1236,27 @@ async function appFrames() {
         hu.handlers.BTN_REPEAT();
         await until(() => lastLoop().on === false, 2000, 'off for what follows');
         console.log('ok   Repeat (overlay, menu): loop sent to the service, again on each hello; its loop is no autoplay; hidden for an older service');
+
+        { // (0.1.18) no internet (service 0.1.13's uplink): told the setting and that MyTube is on screen; a strip under the
+          // title with Connect, which asks the service; gone once online; the setting off is told
+            await until(() => d.cmds('uplink').some((c) => c.auto === true && c.active === true), 3000, 'on screen, the setting on (default)');
+            d.send({ ev: 'uplink', uplink: true, online: false, via: null, wifi: 'idle', last: 'wifi', target: 'Phone', can: true, joining: false, auto: true });
+            await sleep(100); disp.onPageFocus('ov:play'); await hu.loopFn();
+            const nc = at(/^net:connect$/);
+            assert.ok(nc, 'Connect on the strip: ' + disp.pageTargets.map((x) => x.key));
+            const c0 = d.cmds('uplink_connect').length;
+            nc.run();
+            await until(() => d.cmds('uplink_connect').length === c0 + 1, 2000, 'Connect asked the service');
+            await sleep(100); await hu.loopFn();
+            assert.ok(!at(/^net:connect$/), 'joining: no second Connect');
+            d.send({ ev: 'uplink', uplink: true, online: true, via: 'wifi', name: 'Phone', wifi: 'connected', target: 'Phone', can: true, joining: false, auto: true });
+            await sleep(100); disp.onPageFocus('ov:play'); await hu.loopFn();
+            assert.ok(!at(/^net:connect$/), 'online: no strip');
+            hu.ctx.settings.set('net_auto', false);
+            await until(() => (d.cmds('uplink').slice(-1)[0] || {}).auto === false, 2000, 'the setting off, told');
+            hu.ctx.settings.set('net_auto', true);
+            console.log('ok   (0.1.18) no internet: the strip in the player, Connect to the service, gone online; the setting told');
+        }
 
         // the side pane (service 0.5.9, caps comments, summary, ask): Comments and Ask in the top bar, each its own pane
         // right of the video (the picture narrower, the controls closer, Repeat left to the menu); comments as cards;
@@ -1883,6 +1950,7 @@ async function wp5Frames(x) {
     assert.deepStrictEqual(disp.sheet.rows()[2], { label: 'Turn-by-turn card on the map', disabled: true }, '(0.1.16) the card right under Screen split, locked with it');
     assert.strictEqual(disp.sheet.rows()[3].label, 'Map direction', '(0.1.17) Map direction right under the card');
     assert.strictEqual(disp.sheet.rows()[3].disabled, true, '(0.1.17) locked with Screen split');
+    assert.deepStrictEqual([disp.sheet.rows()[4].label, disp.sheet.rows()[4].disabled], ['Map scale (Direction of travel)', true], '(0.1.18) Map scale under Map direction');
     disp.sheet.focus = 1; disp.sheet.press();
     assert.strictEqual(disp.sheet.open, null, 'a disabled split row cannot open with the controller');
     disp.sheet.focus = 0; disp.sheet.choose();
@@ -2247,109 +2315,95 @@ async function wp7Frames(x) {
     const nHello = d.cmds('hello').length;
     set.set('language', 'en'); await sleep(300); await drawn();
     assert.deepStrictEqual([texts, d.cmds('hello').length], [before, nHello], 'English chosen: the same page, no hello');
-    // Русский: hello again with ru / RU before the page's feed is asked again; the drawn page in Russian
+    // 한국어 (0.1.18: MyTube speaks English (US) and Korean only): hello again with ko before the page's feed is asked
+    // again; the drawn page in Korean
+    const KO = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'runtime', 'locales', 'ko.json'), 'utf8'));
+    const HANGUL = /[가-힣]/;
     const n0 = d.got.length, hmi = {}, ot = hu.ui.text;
     hu.ui.text = (n, t) => { hmi[n] = t; return ot.call(hu.ui, n, t); };
-    set.set('language', 'ru');
+    set.set('language', 'ko');
     await until(() => d.cmds('hello').length > nHello, 2000, 'hello again');
-    assert.deepStrictEqual(d.cmds('hello').slice(-1)[0], { cmd: 'hello', app: ver, splitMap: false, lang: 'ru', region: 'GB' }, 'hello: ru, the country still the car\'s (en_GB)');
-    // Home was on its way (asked in English): its answer comes, then Home is asked again in Russian
+    assert.deepStrictEqual(d.cmds('hello').slice(-1)[0], { cmd: 'hello', app: ver, splitMap: false, lang: 'ko', region: 'GB' }, 'hello: ko, the country still the car\'s (en_GB)');
+    // Home was on its way (asked in English): its answer comes, then Home is asked again in Korean
     await sleep(50);
     assert.ok(!d.got.slice(n0).some((m) => m.cmd === 'feed'), 'not asked twice while on its way');
     d.send({ ev: 'feed', which: 'home', items: [] });
     await until(() => d.got.slice(n0).some((m) => m.cmd === 'feed' && m.which === 'home'), 2000, 'Home asked again');
     const after = d.got.slice(n0).map((m) => m.cmd);
     assert.ok(after.indexOf('hello') < after.indexOf('feed'), 'hello first, then the feed: ' + after);
-    const RU_FEED = [{ id: 'RUSVIDEO001', title: 'Новости дня', channel: 'Первый канал', duration_s: 300, meta: ['3 тыс. просмотров'] }];
-    ['home', 'subs', 'wl', 'hist'].forEach((w) => d.send({ ev: 'feed', which: w, items: RU_FEED }));
+    const KO_FEED = [{ id: 'KORVIDEO001', title: '오늘의 뉴스', channel: '뉴스 채널', duration_s: 300, meta: ['조회수 3천회'] }];
+    ['home', 'subs', 'wl', 'hist'].forEach((w) => d.send({ ev: 'feed', which: w, items: KO_FEED }));
     // every page: no English word of the catalog left (names and the fake service's own text aside)
-    const words = new Set();
-    rideTubeWords().forEach((w) => words.add(w));
-    const seen = [];
+    const words = rideTubeWords(KO);
     const english = () => texts.filter((t) => t.split(/[^A-Za-z]+/).some((w) => words.has(w.toLowerCase())));
-    const page = async (what, open) => { await open(); await sleep(300); await drawn(); seen.push(what + ': ' + texts.join(' | ')); assert.deepStrictEqual(english(), [], what + ' in Russian: ' + texts.join(' | ')); };
+    const page = async (what, open) => { await open(); await sleep(300); await drawn(); assert.deepStrictEqual(english(), [], what + ' in Korean: ' + texts.join(' | ')); };
     hu.ui.text = ot;
-    assert.deepStrictEqual([hmi.BTN_S1, hmi.BTN_S3, hmi.BTN_PLAY, hmi.BTN_ACCOUNT, hmi.MAIN_INFO], ['News', 'Музыка', 'Смотреть', 'Выйти', 'Найдите видео или выберите недавний запрос ниже'],
-        'the HMI menu\'s own texts again in Russian (the recent searches as typed, then the suggestions): ' + JSON.stringify(hmi));
+    assert.deepStrictEqual([hmi.BTN_S3, hmi.BTN_ACCOUNT], [KO.Music, KO['Sign out']], 'the HMI menu\'s own texts again in Korean: ' + JSON.stringify(hmi));
+    assert.ok(HANGUL.test(hmi.BTN_PLAY) && HANGUL.test(hmi.MAIN_INFO), 'the HMI menu in Korean: ' + JSON.stringify(hmi));
     await page('home', async () => hu.handlers.BTN_HOME());
-    assert.ok(texts.indexOf('Главная') >= 0 && texts.indexOf('Позже') >= 0 && texts.indexOf('Подписки') >= 0, 'the rail in Russian, the short Позже: ' + texts.join('|'));
+    assert.ok(texts.indexOf(KO.Home) >= 0 && texts.indexOf(KO.Later) >= 0 && texts.indexOf(KO.Subs) >= 0, 'the rail in Korean: ' + texts.join('|'));
     await page('subs', async () => hu.handlers.BTN_SUBS());
     await page('wl', async () => hu.handlers.BTN_WL());
-    await page('pl', async () => { hu.handlers.BTN_PL(); d.send({ ev: 'playlists', items: [{ id: 'PLru', title: 'Мой плейлист', count: 5 }] }); });
-    assert.ok(texts.indexOf('5 видео') >= 0 && texts.indexOf('1 плейлист') >= 0, 'counts in Russian: ' + texts.join('|'));
+    await page('pl', async () => { hu.handlers.BTN_PL(); d.send({ ev: 'playlists', items: [{ id: 'PLko', title: '내 재생목록', count: 5 }] }); });
+    assert.ok(texts.indexOf('동영상 5개') >= 0 && texts.indexOf('재생목록 1개') >= 0, 'counts in Korean: ' + texts.join('|'));
     await page('hist', async () => hu.handlers.BTN_HIST());
-    await page('health', async () => { hu.handlers.BTN_HEALTH(); d.send({ ev: 'health', key: 'dns', ok: false, text: 'нет ответа' }); d.send({ ev: 'health', key: 'tls', ok: false, text: 'нет ответа' }); d.send({ ev: 'health', done: true }); });
-    assert.ok(texts.indexOf('2 проверки не пройдены') >= 0, 'few: ' + texts.join('|'));
+    await page('health', async () => { hu.handlers.BTN_HEALTH(); d.send({ ev: 'health', key: 'dns', ok: false, text: '응답 없음' }); d.send({ ev: 'health', key: 'tls', ok: false, text: '응답 없음' }); d.send({ ev: 'health', done: true }); });
+    assert.ok(texts.indexOf('점검 2개 실패') >= 0, 'the count: ' + texts.join('|'));
     await page('phone remote', async () => { hu.handlers.BTN_REMOTE(); d.send({ ev: 'remote', on: true, url: 'http://172.16.222.97:8471/#' + HEX, expires: 3600 }); });
-    assert.ok(texts.indexOf('Пульт на телефоне') >= 0, 'the remote page: ' + texts.join('|'));
+    assert.ok(texts.indexOf(KO['Phone remote']) >= 0, 'the remote page: ' + texts.join('|'));
     disp.pageTargets.find((x) => x.key === 'remote:toggle').run();
-    await lastIs(d, { cmd: 'remote', on: false, lang: 'ru' }, 'the phone page follows the app\'s language');
+    await lastIs(d, { cmd: 'remote', on: false, lang: 'ko' }, 'the phone page follows the app\'s language');
     d.send({ ev: 'remote', on: false, url: null, expires: 0 });
     await page('logs', async () => hu.handlers.BTN_LOGS());
     await page('logs cancel', async () => tgt('logs:cancel').run());
-    await page('player', async () => { d.send({ ev: 'state', state: 'playing', id: 'RUSVIDEO001', title: 'Новости дня' }); d.send({ ev: 'time', elapsed: 1000, total: 300000 }); hu.handlers.BTN_NOW(); await sleep(300); await hu.loopFn(); });
+    await page('player', async () => { d.send({ ev: 'state', state: 'playing', id: 'KORVIDEO001', title: '오늘의 뉴스' }); d.send({ ev: 'time', elapsed: 1000, total: 300000 }); hu.handlers.BTN_NOW(); await sleep(300); await hu.loopFn(); });
     await page('signed out', async () => { d.send({ ev: 'state', state: 'idle' }); d.send({ ev: 'auth', state: 'code', code: 'ABC-DEF', url: 'https://www.google.com/device' }); hu.handlers.BTN_HOME(); });
     // (0.6.0) signed out with a video left half watched: Home shows Continue watching and a Sign in tile; the tile, the card
-    assert.ok(texts.indexOf('Продолжить просмотр') >= 0 && disp.pageTargets.some((x) => /:::signin$/.test(x.key)), 'signed out: Continue watching, then Sign in: ' + texts.join('|'));
+    assert.ok(texts.indexOf(KO['Continue watching']) >= 0 && disp.pageTargets.some((x) => /:::signin$/.test(x.key)), 'signed out: Continue watching, then Sign in: ' + texts.join('|'));
     await page('sign in', async () => disp.pageTargets.find((x) => /:::signin$/.test(x.key)).run());
-    assert.ok(texts.indexOf('Введите этот код на телефоне') >= 0, 'the sign-in card: ' + texts.join('|'));
+    assert.ok(texts.indexOf(KO['Enter this code on your phone']) >= 0, 'the sign-in card: ' + texts.join('|'));
     // the rail's labels fit the 90 px under their icon (bold, the page lit)
     const { Canvas } = require(path.join(hu.kitDir, 'canvas'));
     const cv = new Canvas(200, 40);
-    ['Главная', 'Подписки', 'Позже', 'Плейлисты', 'История', 'Играет', 'Поиск', 'Медиатека'].forEach((l) => assert.ok(cv.textWidth(l, 18, { literal: true, font: 'bold' }) <= 90, l + ' fits the rail'));
-    // back to English: the same page as before, hello en without a region
+    ['Home', 'Subs', 'Later', 'Playlists', 'History', 'Playing', 'Search', 'Library'].forEach((k) => assert.ok(cv.textWidth(KO[k], 18, { literal: true, font: 'bold' }) <= 90, KO[k] + ' fits the rail'));
+    // back to English: the same page as before, hello en with the car's region
     d.send({ ev: 'auth', state: 'signed_in' });
     set.set('language', 'en');
     await until(() => d.cmds('hello').slice(-1)[0].lang === 'en', 2000, 'hello en');
     assert.deepStrictEqual(d.cmds('hello').slice(-1)[0], { cmd: 'hello', app: ver, splitMap: false, lang: 'en', region: 'GB' }, 'hello: en, the car\'s GB');
     hu.handlers.BTN_HOME(); await sleep(300); await drawn();
-    assert.ok(texts.indexOf('Home') >= 0 && texts.indexOf('Watch later') >= 0 && texts.indexOf('Subs') >= 0 && !texts.some((t) => /[\u0400-\u04ff]/.test(t) && !/Новости|Первый|просмотров/.test(t)), 'English again: ' + texts.join('|'));
-    // Auto: follows the car's language, at the switch and when the car changes it (one listener, from the start)
+    assert.ok(texts.indexOf('Home') >= 0 && texts.indexOf('Watch later') >= 0 && texts.indexOf('Subs') >= 0 && !texts.some((t) => HANGUL.test(t) && !/뉴스|조회수/.test(t)), 'English again: ' + texts.join('|'));
+    // a language no longer carried (an older release's Russian or Auto): Korean, or English on a car set to English;
+    // the car's language never changes the chosen one, its country goes on as the region
     assert.strictEqual(hmiLang.fns.length, 1, 'one languageChanged listener');
-    hmiLang.now = 'ru_RU'; set.set('language', 'auto');
-    await until(() => d.cmds('hello').slice(-1)[0].lang === 'ru', 2000, 'Auto: hello ru');
-    assert.deepStrictEqual(d.cmds('hello').slice(-1)[0], { cmd: 'hello', app: ver, splitMap: false, lang: 'ru', region: 'RU' }, 'Auto on a Russian car: ru, RU');
-    hmiLang.now = 'en_GB'; hmiLang.fns[0]('en_GB');
-    await until(() => d.cmds('hello').slice(-1)[0].lang === 'en', 2000, 'Auto: hello en');
-    assert.deepStrictEqual(d.cmds('hello').slice(-1)[0], { cmd: 'hello', app: ver, splitMap: false, lang: 'en', region: 'GB' }, 'Auto after the car went English: en, GB');
-    hmiLang.now = 'de_DE'; hmiLang.fns[0]('de_DE');
-    await until(() => d.cmds('hello').slice(-1)[0].lang === 'de', 2000, 'Auto: hello de');
-    assert.deepStrictEqual(d.cmds('hello').slice(-1)[0], { cmd: 'hello', app: ver, splitMap: false, lang: 'de', region: 'DE' }, 'Auto on a German car: YouTube in German for Germany');
-    hu.handlers.BTN_HOME(); await sleep(300); await drawn();
-    const DE = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'runtime', 'locales', 'de.json'), 'utf8'));
-    assert.ok(texts.indexOf(DE.Home) >= 0 && texts.indexOf('Home') < 0, 'a German car on Auto: the app in German too: ' + texts.join('|'));
-    hmiLang.now = 'sv_SE'; hmiLang.fns[0]('sv_SE');
-    await until(() => d.cmds('hello').slice(-1)[0].lang === 'sv', 2000, 'Auto: hello sv');
-    assert.deepStrictEqual(d.cmds('hello').slice(-1)[0], { cmd: 'hello', app: ver, splitMap: false, lang: 'sv', region: 'SE' }, 'Auto on a Swedish car: YouTube in Swedish for Sweden');
-    await sleep(300); await drawn();
-    assert.ok(texts.indexOf('Home') >= 0, 'no Swedish catalog: the app itself stays English: ' + texts.join('|'));
-    hmiLang.now = 'en_GB'; hmiLang.fns[0]('en_GB');
-    await until(() => d.cmds('hello').slice(-1)[0].lang === 'en', 2000, 'Auto: hello en again');
+    set.set('language', 'ru');
+    await until(() => d.cmds('hello').slice(-1)[0].lang === 'ko', 2000, 'Russian, no longer carried: Korean');
+    hmiLang.now = 'de_DE'; hmiLang.fns[0]('de_DE'); await sleep(100);
+    assert.deepStrictEqual([d.cmds('hello').slice(-1)[0].lang, d.cmds('hello').slice(-1)[0].region], ['ko', 'DE'], 'a German car: still Korean, its country');
     set.set('language', 'en'); hmiLang.now = 'ru_RU'; hmiLang.fns[0]('ru_RU'); await sleep(100);
     assert.deepStrictEqual([d.cmds('hello').slice(-1)[0].lang, d.cmds('hello').slice(-1)[0].region], ['en', 'RU'], 'English chosen: the car\'s language is ignored, its country is not');
     assert.strictEqual(hmiLang.fns.length, 1, 'still one listener');
-    hmiLang.now = 'en_GB';
+    hmiLang.now = 'en_GB'; hmiLang.fns[0]('en_GB'); await sleep(100);
     assert.ok(fs.statSync(file).size > size0, 'frames went on');
-    console.log('ok   WP7 Language: Русский redraws every page in Russian, hello ru then the feed again; English again as before; Auto follows the car; the country always from the car');
+    console.log('ok   WP7 Language: 한국어 redraws every page in Korean, hello ko then the feed again; English again as before; a language no longer carried becomes Korean; the country always from the car');
 }
-// the English words of MyTube's strings (tests/test_runtime.js's list): none may show while Russian is chosen
-function rideTubeWords() {
-    const ru = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'runtime', 'locales', 'ru.json'), 'utf8'));
-    const keep = /^(mytube|youtube|driveview|mgu|store|render|gpu|sponsorblock|sponsor|ajay|app|github|wi|fi|shorts|google|com|device|cc|by|nc|sa|p|s|v|query|name|count|percent|title|seconds|time|date|soc|limit|error|www|https|ok|full|width|touch)$/;   // (full, width, touch: the Store tool Full-width touch, named in English)
+// the English words of MyTube's strings: none may show while Korean is chosen (the catalog's keys, names aside)
+function rideTubeWords(catalog) {
+    const keep = /^(mytube|youtube|driveview|mgu|store|render|gpu|sponsorblock|sponsor|ajay|app|github|wi|fi|shorts|google|com|device|cc|by|nc|sa|p|s|v|query|name|count|percent|title|seconds|time|date|soc|limit|error|www|https|ok|full|width|touch|qr|carplay|gemini|api|ip|usb|dns|tls|tv|vp|h|kb|mb|gb|km|min|ms)$/;
     const out = new Set();
-    Object.keys(ru).forEach((k) => k.split(/[^A-Za-z]+/).forEach((w) => { w = w.toLowerCase(); if (w.length > 1 && !keep.test(w)) out.add(w); }));
+    Object.keys(catalog).forEach((k) => k.split(/[^A-Za-z]+/).forEach((w) => { w = w.toLowerCase(); if (w.length > 1 && !keep.test(w)) out.add(w); }));
     return out;
 }
 
-// every character of the Chinese catalog is in MyTube's Chinese atlas (a missing glyph draws as a gap: three strings
-// had gaps until 0.4.6); rebake kit/localization/fonts/ridetube-zh-CN.json after adding Chinese strings
-function zhGlyphs() {
-    const words = require('../runtime/locales/zh-CN.json'), atlas = require('../localization/fonts/ridetube-zh-CN.json').sizes[0];
-    const gaps = [...new Set([...Object.values(words).join('')])].filter((c) => c.codePointAt(0) > 0x2e7f && !atlas.glyphs[c.codePointAt(0)]);
-    assert.deepStrictEqual(gaps, [], 'Chinese characters missing from ridetube-zh-CN.json');
-    console.log('ok   every Chinese character of the catalog is in the atlas');
+// every Hangul syllable of the Korean catalog is in MyTube's Korean atlas (a missing glyph draws as a gap); rebake
+// kit/localization/fonts/korean.json (bake_korean.py) after adding a syllable outside it
+function koGlyphs() {
+    const words = require('../runtime/locales/ko.json'), atlas = require('../localization/fonts/korean.json').sizes[0];
+    const gaps = [...new Set([...Object.values(words).join('')])].filter((c) => /[가-힣]/.test(c) && !atlas.glyphs[c.codePointAt(0)]);
+    assert.deepStrictEqual(gaps, [], 'Hangul missing from korean.json');
+    console.log('ok   every Hangul syllable of the Korean catalog is in the atlas');
 }
-Promise.resolve().then(zhGlyphs).then(clientAndModel).then(helloCaps).then(wp5Model).then(wp10Unit).then(appFrames).then(logsModel).then(channelSearch).then(extrasModel).then(() => process.exit(0), (e) => { console.error('FAIL', e); process.exit(1); });
+Promise.resolve().then(koGlyphs).then(clientAndModel).then(helloCaps).then(wp5Model).then(wp10Unit).then(appFrames).then(logsModel).then(channelSearch).then(extrasModel).then(() => process.exit(0), (e) => { console.error('FAIL', e); process.exit(1); });
 
 // ======== WP10 Search page (apps/mytube/search.js): the rail's Search, Type a search (parked only), the
 // recent searches (10, newest first, in the settings), Clear, Menu, then the results

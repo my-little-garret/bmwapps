@@ -178,4 +178,68 @@ else
     echo "FAIL at 10 km/h: $s1 '$l1'"; fails=$((fails + 1))
 fi
 
+# 0.1.13, the app's half on the line (w=, h=): the turned frame is that size (filling the half), its line says
+# so (fill=, car=, lbl=); a new size is taken at once; the bird's-eye view is that size too (cropped)
+rm -f "$work/frame" "$work/run/map-status"
+view 'up=heading deg=135 kmh=0 w=960 h=720 zoom=1.8'
+FAKE_SCENARIO=full "$bin" 2>"$work/err" & pid=$!
+sleep 3
+s1=$(size); l1=$(cat "$work/run/map-status")
+view 'up=heading deg=135 kmh=0 w=788 h=432 zoom=2.3'
+sleep 2.5
+s2=$(size); l2=$(cat "$work/run/map-status")
+view 'up=north'
+sleep 1.5
+s3=$(size)
+rm -f "$work/run/map-view"
+kill "$pid"; wait "$pid" 2>/dev/null || true
+if [ "$s1" = 960x720 ] && echo "$l1" | grep -Eq '^state=showing .* up=heading deg=135 pic=north told=0 fill=960x720 car=0 lbl=[0-9]+$' \
+   && [ "$s2" = 788x432 ] && echo "$l2" | grep -Eq ' fill=788x432 car=0 lbl=[0-9]+$' && [ "$s3" = 1088x480 ]; then
+    echo "ok   filling the half: $s1, then $s2 at once, north-up $s3 ($l1)"
+else
+    echo "FAIL filling the half: $s1 '$l1' / $s2 '$l2' / $s3"; sed 's/^/     /' "$work/err"; fails=$((fails + 1))
+fi
+# MyTube 0.1.18: no heading yet (deg=-) with the half's size: the half filled north-up, then turned once it comes
+rm -f "$work/frame" "$work/run/map-status"
+view 'up=heading deg=- kmh=- w=960 h=720 zoom=1.8'
+FAKE_SCENARIO=full "$bin" 2>"$work/err" & pid=$!
+sleep 3
+s1=$(size); l1=$(cat "$work/run/map-status")
+view 'up=heading deg=90.0 kmh=50 w=960 h=720 zoom=1.8'
+sleep 2
+s2=$(size); l2=$(cat "$work/run/map-status")
+rm -f "$work/run/map-view"
+kill "$pid"; wait "$pid" 2>/dev/null || true
+if [ "$s1" = 960x720 ] && echo "$l1" | grep -Eq ' up=heading deg=- pic=north told=0 fill=960x720 ' \
+   && [ "$s2" = 960x720 ] && echo "$l2" | grep -Eq ' up=heading deg=90 pic=north told=[0-9]+ fill=960x720 '; then
+    echo "ok   no heading yet: the half filled north-up ($l1), then turned to 90"
+else
+    echo "FAIL no heading yet: $s1 '$l1' / $s2 '$l2'"; sed 's/^/     /' "$work/err"; fails=$((fails + 1))
+fi
+rm -f "$work/frame" "$work/run/map-status"
+view 'up=heading deg=90 kmh=50 w=960 h=720 zoom=1.8'
+FAKE_SCENARIO=full FAKE_DECODER_FLOW='0 30' "$bin" 2>"$work/err" & pid=$!
+sleep 7
+s1=$(size); l1=$(cat "$work/run/map-status")
+rm -f "$work/run/map-view"
+kill "$pid"; wait "$pid" 2>/dev/null || true
+if [ "$s1" = 960x720 ] && echo "$l1" | grep -Eq ' pic=ahead told=[3-9] fill=960x720 '; then
+    echo "ok   bird's-eye view fills the half too: $s1 ($l1)"
+else
+    echo "FAIL bird's-eye view filled: $s1 '$l1'"; sed 's/^/     /' "$work/err"; fails=$((fails + 1))
+fi
+# a size out of bounds is not taken: the disc, as for an older app
+rm -f "$work/frame" "$work/run/map-status"
+view 'up=heading deg=90 w=5000 h=720'
+FAKE_SCENARIO=full "$bin" 2>"$work/err" & pid=$!
+sleep 3
+s1=$(size); l1=$(cat "$work/run/map-status")
+rm -f "$work/run/map-view"
+kill "$pid"; wait "$pid" 2>/dev/null || true
+if [ "$s1" = 480x480 ] && echo "$l1" | grep -Eq ' pic=north told=0$'; then
+    echo "ok   a size out of bounds: the disc ($s1)"
+else
+    echo "FAIL a size out of bounds: $s1 '$l1'"; fails=$((fails + 1))
+fi
+
 [ "$fails" = 0 ] && echo "map_receiver_test: all checks passed" || { echo "map_receiver_test: $fails failed"; exit 1; }

@@ -292,6 +292,17 @@ async function main() {
                 d.mapView({ up: 'heading', deg: 90, kmh: bad });
                 assert.strictEqual(fs.readFileSync(f, 'utf8'), 'up=heading deg=90.0 kmh=-\n', 'speed refused: ' + bad);
             }
+            // 0.1.13: the half's size (even) and the zoom, for the frame that fills it
+            d.mapView({ up: 'heading', deg: 90, kmh: 50, w: 961.4, h: 720, zoom: 1.8 });
+            assert.strictEqual(fs.readFileSync(f, 'utf8'), 'up=heading deg=90.0 kmh=50 w=960 h=720 zoom=1.8\n', 'the half, even, and the zoom');
+            d.mapView({ up: 'heading', deg: 90, kmh: 50, w: 788, h: 432 });
+            assert.strictEqual(fs.readFileSync(f, 'utf8'), 'up=heading deg=90.0 kmh=50 w=788 h=432\n', 'no zoom: the receiver\'s own');
+            for (const bad of [{ w: 10, h: 720 }, { w: 960, h: 5000 }, { w: '960', h: 720 }, { w: 960 }, { w: 960, h: NaN }]) {
+                d.mapView(Object.assign({ up: 'heading', deg: 90, kmh: 50, zoom: 1.8 }, bad));
+                assert.strictEqual(fs.readFileSync(f, 'utf8'), 'up=heading deg=90.0 kmh=50\n', 'size refused: ' + JSON.stringify(bad));
+            }
+            d.mapView({ up: 'heading', deg: 90, kmh: 50, w: 960, h: 720, zoom: 9 });
+            assert.strictEqual(fs.readFileSync(f, 'utf8'), 'up=heading deg=90.0 kmh=50 w=960 h=720\n', 'zoom refused');
             for (const bad of [-1, 361, NaN, '90', Infinity]) {
                 d.mapView({ up: 'heading', deg: bad });
                 assert.strictEqual(fs.readFileSync(f, 'utf8'), 'up=heading deg=- kmh=-\n', 'refused: ' + bad);
@@ -313,6 +324,30 @@ async function main() {
             Object.assign(d.opts, saved);
             delete d.opts.mapSystemctl;
             d.viewSaid = null;
+        }
+    });
+    await t('internet (0.1.13): uplink {auto, active} answered with the uplink as it is; uplink_connect asks the uplink', async () => {
+        const root = fs.mkdtempSync(path.join(tmp, 'net-')), st = path.join(root, 'status.json');
+        const saved = { statusFile: d.uplink.opts.statusFile, ctlSock: d.uplink.opts.ctlSock, lastFile: d.uplink.opts.lastFile };
+        Object.assign(d.uplink.opts, { statusFile: st, ctlSock: path.join(root, 'none.sock'), lastFile: null });
+        try {
+            c.clear();
+            c.send({ cmd: 'uplink', auto: true, active: false });
+            const n = await c.waitFor((x) => x.ev === 'uplink');
+            assert.strictEqual(n.uplink, false, 'no uplink status: said so');
+            assert.strictEqual(n.online, false);
+            fs.writeFileSync(st, JSON.stringify({ device: null, state: 'searching', error: null,
+                wifi: { enabled: true, link: 'idle', networks: [], saved: ['Hotspot'], scanning: false, error: null } }));
+            c.clear();
+            c.send({ cmd: 'uplink_connect' });
+            const r = await c.waitFor((x) => x.ev === 'uplink_connect');
+            assert.deepStrictEqual(r, { ev: 'uplink_connect', ok: false, error: 'no uplink' }, 'the only saved network asked for; no control socket here');
+            const s = await c.waitFor((x) => x.ev === 'uplink');
+            assert.strictEqual(s.target, 'Hotspot');
+            assert.strictEqual(s.can, true);
+        } finally {
+            Object.assign(d.uplink.opts, saved);
+            d.uplink.want(false, false);
         }
     });
     await t('leftover 1046 connection removed at start, others kept', async () => {
@@ -5039,14 +5074,14 @@ async function main() {
             const want = Object.keys(keys).sort();
             assert.ok(want.length > 25 && want.indexOf('Too fast: wait a moment') >= 0 && want.indexOf('Send to the car') >= 0, want.join('|'));
             const strings = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'remote-strings.json'), 'utf8'));
-            assert.deepStrictEqual(Object.keys(strings).sort(), LANGS.filter((l) => l !== 'en').sort(), 'every MyTube language but English (the keys)');
+            assert.deepStrictEqual(Object.keys(strings).sort(), LANGS.filter((l) => l !== 'en').sort(), 'every MyTube language but English (the keys): Korean since 0.1.13');
             LANGS.filter((l) => l !== 'en').forEach((l) => {
                 assert.deepStrictEqual(Object.keys(strings[l]).sort(), want, l + ': every phone word, no stale one');
                 Object.keys(strings[l]).forEach((k) => assert.ok(strings[l][k].trim() && strings[l][k] !== k, l + ': ' + k));
                 assert.ok(strings[l]['Type a search (at most 200 characters)'].indexOf('200') >= 0, l + ': the number kept');
             });
             const hashOf = (page) => require('crypto').createHash('sha256').update(/<script>([\s\S]*?)<\/script>/.exec(page)[1]).digest('base64');
-            for (const [lang, served, word] of [['fr', 'fr', 'Envoyer à la voiture'], ['zh-CN', 'zh-CN', '发送到汽车'], ['ko', 'ko', '차로 보내기'], ['xx"><script>', 'en', null], [undefined, 'en', null]]) {
+            for (const [lang, served, word] of [['ko', 'ko', '차로 보내기'], ['fr', 'en', null], ['zh-CN', 'en', null], ['xx"><script>', 'en', null], [undefined, 'en', null]]) {
                 await turnOff();
                 token = await turnOn(lang);
                 const page = await req('GET', '/');
@@ -5057,7 +5092,7 @@ async function main() {
                 assert.ok(page.headers['content-security-policy'].indexOf("script-src 'sha256-" + hashOf(page.text) + "'") >= 0, lang + ': the CSP hash matches the script');
             }
             const { buildPage } = require('../remote.js');
-            const evil = buildPage(html, { fr: { 'Send to the car': '</script><script>alert(1)</script>', 'Too long': "$' $& $$" } }, 'fr').page;
+            const evil = buildPage(html, { ko: { 'Send to the car': '</script><script>alert(1)</script>', 'Too long': "$' $& $$" } }, 'ko').page;
             assert.strictEqual((evil.match(/<\/script>/g) || []).length, 2, 'a word cannot close its block');
             assert.strictEqual(JSON.parse(/<script type="application\/json" id="words">([\s\S]*?)<\/script>/.exec(evil)[1])['Too long'], "$' $& $$", 'a $ in a word stays as written');
         });

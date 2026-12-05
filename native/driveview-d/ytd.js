@@ -16,6 +16,7 @@ const crypto = require('crypto');
 const cp = require('child_process');
 const readline = require('readline');
 const proxy = require('./proxy.js');
+const { Uplink } = require('./uplink.js');
 
 const ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const isVid = (id) => typeof id === 'string' && ID_RE.test(id);   // (String(['x...']) would pass ID_RE, then break path.join)
@@ -26,7 +27,7 @@ const MEDIA_FILES = ['audio.m4a', 'index.bin', 'video.h264'];
 const VIDEO_DIR_MODE = 0o711;
 // thumb.rgba length -> [w, h]: 160x90 in caches from older proxies, 320x180 since 0.1.6
 const THUMB_SIZES = { 57600: [160, 90], 230400: [320, 180] };
-const VERSION = '0.1.12';   // component.json's (test_ytd.js checks): sent with a log report
+const VERSION = '0.1.13';   // component.json's (test_ytd.js checks): sent with a log report
 // the day this build was released (UTC), bumped with VERSION at each release (tools/release.py refuses one in the
 // future). A head unit clock before it is provably wrong: only then does TLS skip the certificate dates (certTime)
 const BUILT = '2026-12-05';
@@ -95,6 +96,11 @@ function defaults() {
         warmMs: 600000,      // ... for this long after the app's last command
         infoMaxMs: 1500000,
         leaseFile: '/run/mgu-uplink/lease.json',
+        // 0.1.13: the phone's hotspot joined again (uplink.js): the uplink's status and control socket, the last connection
+        uplinkStatus: '/run/mgu-uplink/status.json',
+        uplinkCtl: '/run/mgu-uplink/ctl.sock',
+        netLastFile: undefined,   // undefined: net-last.json in stateDir; null: not kept
+        netTickMs: 3000,
         storeConf: proxy.STORE_CONF,   // the MGU Store's settings: its `proxy` line carries MyTube's traffic too (proxy.js)
         ytdlpFirstMs: 120000,      // yt-dlp updates (ytfetch.py update): looked for this long after start,
         ytdlpEveryMs: 86400000,    // ... then once a day,
@@ -1503,6 +1509,7 @@ function Daemon(o) {
     if (this.opts.guideFile === undefined) this.opts.guideFile = path.join(path.dirname(this.opts.sock), 'guide');
     if (this.opts.viewFile === undefined) this.opts.viewFile = path.join(path.dirname(this.opts.sock), 'map-view');
     this.viewSaid = null;    // the map-view line written (null: none, north-up)
+    if (this.opts.netLastFile === undefined) this.opts.netLastFile = path.join(this.opts.stateDir, 'net-last.json');
     this.rg = null;          // rg.Receiver while the split screen's receiver is on
     this.rgProbe = null;     // {pid, code, at}: the last probe of a carplay (rg.probe), kept across the receiver's off/on
     this.rgSeen = null;      // {pid, at}: the carplay process the probe waits for
@@ -1516,6 +1523,9 @@ function Daemon(o) {
         out(m);
     };
     this.log = this.opts.log;
+    // 0.1.13: the internet MyTube plays over (uplink.js): what the app shows, the hotspot joined again
+    this.uplink = new Uplink({ statusFile: this.opts.uplinkStatus, ctlSock: this.opts.uplinkCtl, lastFile: this.opts.netLastFile,
+        log: this.log, onChange: (o) => this.emit(o) });
     this.seen = {};        // video/playlist/channel ids the app sent: a log report tags them (see report)
     this.reporting = false;
     this.state = 'idle';
@@ -1973,6 +1983,8 @@ Daemon.prototype.start = async function () {
     this.timers.push(setInterval(() => this.guard(() => this.cpTick()), this.opts.tickMs));
     this.timers.push(setInterval(() => this.guard(() => this.rgTick()), this.opts.tickMs));
     this.guard(() => this.rgTick());
+    this.timers.push(setInterval(() => this.guard(() => this.uplink.tick()), this.opts.netTickMs));
+    this.guard(() => this.uplink.tick());
     this.keepWarm();
     this.prune();
     // The SOME/IP services may come up after us at boot: retry until the leftover check ran (logged when the reason changes)
@@ -2211,6 +2223,9 @@ Daemon.prototype.onLine = function (line) {
     case 'remove': return this.remove(m.id);
     case 'auto_download': return this.setAutoMax(m.max);
     case 'map_view': return this.mapView(m);   // 0.1.12
+    // 0.1.13: uplink {auto, active}: the app's setting and whether MyTube is on screen; uplink_connect: join the hotspot now
+    case 'uplink': this.uplink.want(m.auto === true, m.active === true); return this.emit(this.uplink.summary());
+    case 'uplink_connect': return this.uplink.connect().then((r) => { this.emit({ ev: 'uplink_connect', ok: r.ok, error: r.ok ? undefined : r.error }); this.emit(this.uplink.summary()); });
     default: return this.emit({ ev: 'error', msg: 'unknown cmd ' + m.cmd });
     }
 };
@@ -2337,7 +2352,8 @@ Daemon.prototype.rgSnapshot = function () {
     return 'route guidance receiver=' + (r ? 'on' : 'off') + ' tap=' + (r ? r.tap : '-') + (r ? ' msgs=' + r.counts.msg + ' rg=' + r.counts.rg + ' bad=' + r.counts.bad : '') +
         ' route=' + (s ? s.st + (s.src ? '/' + s.src : '') : '-') + ' probe=' + (this.rgProbe ? this.rgProbe.code : '-');
 };
-// 0.1.12, heading-up for the split screen's map: map_view {up: 'heading' | 'north', deg?: 0-360 | null, kmh?: n | null}
+// 0.1.12, heading-up for the split screen's map: map_view {up: 'heading' | 'north', deg?: 0-360 | null, kmh?: n | null,
+// w?, h?: the half's size on the screen (0.1.13), zoom?: 1-3}
 // - the app's setting, the car's heading (from its own position, the app's heading.js) and speed. The receiver
 // (map_receiver.cpp) reads the line 4 times a second from this root-owned directory and turns the picture's centre disc
 // so that ahead is up - unless the picture is heading-up already (the phone's bird's-eye view, told from how it moves at
@@ -2349,7 +2365,12 @@ Daemon.prototype.mapView = function (m) {
     const heading = !!m && m.up === 'heading';
     const deg = heading && typeof m.deg === 'number' && isFinite(m.deg) && m.deg >= 0 && m.deg <= 360 ? (Math.round(m.deg * 10) / 10) % 360 : null;
     const kmh = heading && typeof m.kmh === 'number' && isFinite(m.kmh) && m.kmh >= 0 && m.kmh < 400 ? Math.round(m.kmh / 5) * 5 : null;
-    const text = heading ? 'up=heading deg=' + (deg === null ? '-' : deg.toFixed(1)) + ' kmh=' + (kmh === null ? '-' : kmh) + '\n' : null;
+    // 0.1.13: the app's half on the screen (w x h pixels, even) and its zoom: the receiver's turned frame fills it
+    const side = (v, hi) => (typeof v === 'number' && isFinite(v) && v >= 64 && v <= hi ? Math.floor(v / 2) * 2 : null);
+    const w = side(m && m.w, 1920), h = side(m && m.h, 720);
+    const zoom = m && typeof m.zoom === 'number' && isFinite(m.zoom) && m.zoom >= 1 && m.zoom <= 3 ? Math.round(m.zoom * 100) / 100 : null;
+    const size = heading && w !== null && h !== null ? ' w=' + w + ' h=' + h + (zoom !== null ? ' zoom=' + zoom : '') : '';
+    const text = heading ? 'up=heading deg=' + (deg === null ? '-' : deg.toFixed(1)) + ' kmh=' + (kmh === null ? '-' : kmh) + size + '\n' : null;
     if (text === this.viewSaid && (text === null || fs.existsSync(f))) return undefined;
     if ((text === null) !== (this.viewSaid === null)) this.log('map view: ' + (heading ? 'heading-up' : 'north-up'));
     this.viewSaid = text;

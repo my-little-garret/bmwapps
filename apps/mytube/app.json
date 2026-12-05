@@ -2,7 +2,7 @@
   "id": "driveview",
   "title": "MyTube",
   "description": "Video in the car: an unofficial client for YouTube. Your Home, Subscriptions, Watch later, History and playlists (signed in on the car), search, channels and chapters; the sound through the car's media player, the picture only while parked (a podcast view while driving). Needs the driveview-d tool.",
-  "version": "0.1.17",
+  "version": "0.1.18",
   "license": "GPL-3.0-or-later",
   "vendor": "custom",
   "loggingId": "OADV",
@@ -239,55 +239,25 @@
       ]
     },
     {
+      "key": "map_zoom",
+      "label": "Map scale (Direction of travel)",
+      "enabledWhen": ["video_driving", "video_driving_agreed", "screen_split"],
+      "type": "choice",
+      "default": "normal",
+      "options": [
+        ["wide", "Wide"],
+        ["normal", "Standard"],
+        ["close", "Close-up"]
+      ]
+    },
+    {
       "key": "language",
       "label": "Language",
       "type": "choice",
       "default": "ko",
       "options": [
-        [
-          "auto",
-          "Auto"
-        ],
-        [
-          "en",
-          "English"
-        ],
-        [
-          "fr",
-          "Français"
-        ],
-        [
-          "nl",
-          "Nederlands"
-        ],
-        [
-          "de",
-          "Deutsch"
-        ],
-        [
-          "es",
-          "Español"
-        ],
-        [
-          "it",
-          "Italiano"
-        ],
-        [
-          "pt",
-          "Português"
-        ],
-        [
-          "ru",
-          "Русский"
-        ],
-        [
-          "zh-CN",
-          "中文"
-        ],
-        [
-          "ko",
-          "한국어"
-        ]
+        ["en", "English (US)"],
+        ["ko", "한국어"]
       ]
     },
     {
@@ -486,6 +456,12 @@
     {
       "key": "ytdlp_auto",
       "label": "Update yt-dlp by itself: the newest release, looked for daily (off: the one in this MyTube service)",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "net_auto",
+      "label": "No internet: join the phone's hotspot again by itself (the one last used, while MyTube is on screen)",
       "type": "bool",
       "default": true
     },

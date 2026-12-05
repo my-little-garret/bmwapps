@@ -160,6 +160,13 @@ class Model {
         this.library = [];           // the downloads (cap download): [{id, title, channel, duration_s, ready, pct?, error?, auto?}]
         this.autoDl = 0;             // the auto-download setting (0: off), told to the daemon on every connect
         this.errorOffline = false;   // the last play error came with no network
+        // service 0.1.13: the internet through the MGU Store's uplink ({ev: 'uplink'}: online, through what, whether the
+        // phone's hotspot can be joined again), the last Connect's answer, and what the service was told (auto, active)
+        this.uplink = null;
+        this.uplinkAsk = null;       // {ok, error, at}
+        this.uplinkSaid = '';
+        this.uplinkWant = { auto: true, active: false };
+        this.noUplink = false;       // an older service: unknown cmd uplink
         this.rev = 0;                // bumped on every change the screens show
     }
     active() { return ACTIVE.indexOf(this.state) >= 0; }
@@ -180,6 +187,7 @@ class Model {
     setConnected(on) {
         this.connected = on;
         if (on) { this.send(Object.assign({ cmd: 'hello' }, this.hi)); this.send({ cmd: 'status' }); this.send({ cmd: 'auth_status' }); this.send({ cmd: 'positions' }); this.videoOn = null; this._video(); } else {
+            this.uplink = null; this.uplinkSaid = ''; this.noUplink = false; this.uplinkAsk = null;
             this.caps = []; this.clock = null; this.noMapView = false; this.library = []; this.notes = null; this.ask = null; this.replies = null; this.avPending.clear(); this.moments = null;
             this.searching = false; this.state = 'idle'; this.pending.clear();
             this.auth = { state: 'unknown', code: null, url: null, msg: null };
@@ -297,6 +305,15 @@ class Model {
             if (this.can('ytdlp')) this.send({ cmd: 'ytdlp', auto: this.ytdlpAuto });   // the setting, once the service says it has it
             if (this.can('proxy')) this.send({ cmd: 'proxy', mode: this.storeProxy ? 'store' : 'off' });
             if (this.can('download')) { this.send({ cmd: 'library' }); this.send({ cmd: 'auto_download', max: this.autoDl }); }
+            this.uplinkSaid = '';
+            this.setUplink(this.uplinkWant.auto, this.uplinkWant.active);   // (an older service answers unknown cmd uplink: noUplink)
+        } else if (m.ev === 'uplink') {
+            const S = (v) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 160) : null);
+            this.uplink = { uplink: m.uplink === true, online: m.online === true, via: S(m.via), name: S(m.name), wifi: S(m.wifi), paused: S(m.paused),
+                last: S(m.last), target: S(m.target), can: m.can === true, joining: m.joining === true, error: S(m.error) };
+            if (this.uplink.online) this.uplinkAsk = null;
+        } else if (m.ev === 'uplink_connect') {
+            this.uplinkAsk = { ok: m.ok === true, error: typeof m.error === 'string' ? m.error.slice(0, 160) : null, at: Date.now() };
         } else if (m.ev === 'time') {
             if (typeof m.elapsed === 'number') this.elapsed = m.elapsed;
             if (typeof m.total === 'number') this.total = m.total;
@@ -314,6 +331,8 @@ class Model {
             if (m.msg === 'unknown cmd ytdlp') { this.ytdlp = { unsupported: true }; this._changed(); return; }
             // a service older than 0.1.12: the map as the phone sends it, nothing wrong
             if (m.msg === 'unknown cmd map_view') { this.noMapView = true; return; }
+            // a service older than 0.1.13: no hotspot reconnect, nothing wrong
+            if (m.msg === 'unknown cmd uplink' || m.msg === 'unknown cmd uplink_connect') { this.noUplink = true; this.uplink = null; this._changed(); return; }
             // a daemon older than the account commands: no sign-in, nothing wrong with playback
             if (/^unknown cmd (auth|auth_status|sign_out|feed)$/.test(m.msg)) { this.auth = { state: 'unsupported', code: null, url: null, msg: null }; this._changed(); return; }
             // a daemon older than playlists: the Playlists page says so, nothing wrong with playback
@@ -451,6 +470,21 @@ class Model {
     /** the "Use the MGU Store's proxy" switch: kept for the next connect, told now when connected */
     setStoreProxy(on) { this.storeProxy = !!on; return this.connected && this.can('proxy') ? this.send({ cmd: 'proxy', mode: this.storeProxy ? 'store' : 'off' }) : false; }
     /** the yt-dlp updates setting: kept for the next connect, told now when connected */
+    /** service 0.1.13: the hotspot setting and whether MyTube is on screen, told when they change (and at every hello) */
+    setUplink(auto, active) {
+        this.uplinkWant = { auto: !!auto, active: !!active };
+        const k = (auto ? 1 : 0) + ',' + (active ? 1 : 0);
+        if (!this.connected || this.noUplink || !this.caps || k === this.uplinkSaid) return false;
+        this.uplinkSaid = k;
+        return this.send({ cmd: 'uplink', auto: !!auto, active: !!active });
+    }
+    /** the driver's Connect: the service joins the hotspot now */
+    connectUplink() {
+        if (!this.connected || this.noUplink) return false;
+        this.uplinkAsk = { ok: null, error: null, at: Date.now() };
+        this._changed();
+        return this.send({ cmd: 'uplink_connect' });
+    }
     setYtdlpAuto(on) { this.ytdlpAuto = !!on; return this.connected && this.can('ytdlp') ? this.send({ cmd: 'ytdlp', auto: this.ytdlpAuto }) : false; }
     /** (re)load the subscribed channels (the daemon keeps them 10 min); shown meanwhile */
     loadChannels() {
