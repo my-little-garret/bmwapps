@@ -26,10 +26,10 @@ const MEDIA_FILES = ['audio.m4a', 'index.bin', 'video.h264'];
 const VIDEO_DIR_MODE = 0o711;
 // thumb.rgba length -> [w, h]: 160x90 in caches from older proxies, 320x180 since 0.1.6
 const THUMB_SIZES = { 57600: [160, 90], 230400: [320, 180] };
-const VERSION = '0.1.10';   // component.json's (test_ytd.js checks): sent with a log report
+const VERSION = '0.1.11';   // component.json's (test_ytd.js checks): sent with a log report
 // the day this build was released (UTC), bumped with VERSION at each release (tools/release.py refuses one in the
 // future). A head unit clock before it is provably wrong: only then does TLS skip the certificate dates (certTime)
-const BUILT = '2026-12-02';
+const BUILT = '2026-12-05';
 // what `hello` says this build answers for real. The frozen names: health, related, hist (feed hist|liked), ytdlp,
 // remote, proxy, stream, download (library, download, remove, auto_download). A package adds its name here (through the integrator) once its command works
 const CAPS = ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'qrlog'];
@@ -76,6 +76,12 @@ function defaults() {
         carplayBin: '/usr/bin/carplay',
         // carplayPatch's code for the app, one line, while the split screen's receiver is on. null: none written
         cpFile: env.MGU_YT_CP_FILE,   // undefined: carplay-patch beside sock (the RuntimeDirectory)
+        // 0.1.11: CarPlay route guidance for the split screen's card (rg.js), one JSON line while the receiver is on.
+        // undefined: guide beside sock; null: off. rgPort: the tap's UDP port on 127.0.0.1 (rg.PORT); rgProbeMs: how long
+        // a carplay runs before the read-only probe looks at it (its libraries loaded)
+        guideFile: env.MGU_YT_GUIDE_FILE,
+        rgPort: undefined,
+        rgProbeMs: 30000,
         mainapps: MAINAPPS,
         fetchCmd: [process.execPath, '--max-http-header-size=65536', __filename, '--fetch'],
         fetcher: ['/var/opt/mgu-python/current/bin/python3', '-I', path.join(here, 'ytfetch.py')],
@@ -1492,6 +1498,11 @@ function qrTimeline(sources, tail, max) {
 function Daemon(o) {
     this.opts = Object.assign(defaults(), o || {});
     if (this.opts.cpFile === undefined) this.opts.cpFile = path.join(path.dirname(this.opts.sock), 'carplay-patch');
+    if (this.opts.guideFile === undefined) this.opts.guideFile = path.join(path.dirname(this.opts.sock), 'guide');
+    this.rg = null;          // rg.Receiver while the split screen's receiver is on
+    this.rgProbe = null;     // {pid, code, at}: the last probe of a carplay (rg.probe), kept across the receiver's off/on
+    this.rgSeen = null;      // {pid, at}: the carplay process the probe waits for
+    this.rgWrite = null;     // the guide file's pending write (at most 4 a second)
     // every log line (the daemon's, Account's, Audio's: they all log through opts.log) also goes to a ring for send_logs
     const out = this.opts.log;
     this.ring = [];
@@ -1956,6 +1967,8 @@ Daemon.prototype.start = async function () {
     this.timers.push(setInterval(() => this.guard(() => this.ytdlpTick()), this.opts.tickMs));
     this.timers.push(setInterval(() => this.guard(() => this.downloadTick()), this.opts.tickMs));
     this.timers.push(setInterval(() => this.guard(() => this.cpTick()), this.opts.tickMs));
+    this.timers.push(setInterval(() => this.guard(() => this.rgTick()), this.opts.tickMs));
+    this.guard(() => this.rgTick());
     this.keepWarm();
     this.prune();
     // The SOME/IP services may come up after us at boot: retry until the leftover check ran (logged when the reason changes)
@@ -2211,6 +2224,7 @@ Daemon.prototype.setMapEnabled = function (on) {
     } catch (e) { this.log('map setting: ' + e.message); return; }
     this.mapWanted = on;
     this.guard(() => this.cpTick());
+    this.guard(() => this.rgTick());
     if (this.mapJob) return;
     const apply = () => {
         const desired = this.mapWanted;
@@ -2243,6 +2257,79 @@ Daemon.prototype.cpTick = function () {
         fs.chmodSync(f + '.tmp', 0o644);
         fs.renameSync(f + '.tmp', f);
     } catch (e) { this.log('carplay patch file: ' + e.message); }
+};
+// 0.1.11, CarPlay route guidance for the split screen's card (rg.js). While the split screen's receiver is on: the tap's
+// receiver listens on 127.0.0.1, the guide file says what the app draws (rgSave), a carplay that ended takes its
+// guidance with it, and each new carplay is probed once (read-only: its Cinemo objects and their iAP2 symbols, its
+// unit) after it has run rgProbeMs, for the stage that arms the tap. Off: the receiver closes, the file goes.
+Daemon.prototype.rgTick = function () {
+    const f = this.opts.guideFile;
+    if (!f) return;
+    const on = fs.existsSync(path.join(this.opts.stateDir, 'map-enabled'));
+    if (!on) {
+        if (this.rg) { this.rg.stop(); this.rg = null; this.log('route guidance receiver off'); }
+        if (this.rgWrite) { clearTimeout(this.rgWrite); this.rgWrite = null; }
+        try { fs.unlinkSync(f); } catch (e) { /* not there */ }
+        return;
+    }
+    const rg = require('./rg.js');
+    if (!this.rg) {
+        this.rg = new rg.Receiver({ port: this.opts.rgPort, log: this.log, onChange: () => this.rgSave() });
+        try { this.rg.start(); this.log('route guidance receiver on (udp 127.0.0.1:' + (this.opts.rgPort === undefined ? rg.PORT : this.opts.rgPort) + ')'); } catch (e) { this.log('route guidance receiver: ' + e.message); }
+        this.rgSave(true);
+    }
+    // the carplay running now (several: the lowest pid)
+    let pid = 0;
+    try {
+        fs.readdirSync(this.opts.procDir).forEach((n) => {
+            if (!/^\d+$/.test(n)) return;
+            let comm = '';
+            try { comm = fs.readFileSync(path.join(this.opts.procDir, n, 'comm'), 'utf8').trim(); } catch (e) { return; }
+            if (comm === 'carplay' && (!pid || Number(n) < pid)) pid = Number(n);
+        });
+    } catch (e) { /* no /proc */ }
+    if (this.rg.tapPid && !fs.existsSync(path.join(this.opts.procDir, String(this.rg.tapPid)))) this.rg.carplayGone();
+    const now = Date.now();
+    if (!pid) { this.rgSeen = null; return; }
+    if (!this.rgSeen || this.rgSeen.pid !== pid) this.rgSeen = { pid: pid, at: now };
+    if (this.rgProbing || (this.rgProbe && this.rgProbe.pid === pid) || now - this.rgSeen.at < this.opts.rgProbeMs) return;
+    this.rgProbing = true;
+    const run = this.opts.mapSystemctl || cp.execFile;
+    rg.probe({ procDir: this.opts.procDir, systemctl: (args, cb) => run('systemctl', args, { timeout: 3000, maxBuffer: 16384, encoding: 'utf8' }, cb) }).then((r) => {
+        this.rgProbe = { pid: pid, code: r.code, at: Date.now() };
+        this.log('route guidance probe: ' + r.code);
+        r.lines.forEach((l) => this.log(l));
+        this.rgSave(true);
+    }, (e) => {
+        this.rgProbe = { pid: pid, code: 'RG probe failed', at: Date.now() };
+        this.log('route guidance probe: ' + (e && e.message || e));
+    }).then(() => { this.rgProbing = false; });
+};
+// the guide file, replaced whole: at once (now) or within 250 ms, so a burst of messages is one write
+Daemon.prototype.rgSave = function (now) {
+    const f = this.opts.guideFile;
+    if (!f || !this.rg) return;
+    const write = () => {
+        this.rgWrite = null;
+        if (!this.rg) return;
+        const text = require('./rg.js').guideText(this.rg, this.rgProbe ? this.rgProbe.code : null);
+        if (text === this.rgSaid && fs.existsSync(f)) return;
+        try {
+            fs.writeFileSync(f + '.tmp', text, { mode: 0o644 });
+            fs.chmodSync(f + '.tmp', 0o644);
+            fs.renameSync(f + '.tmp', f);
+            this.rgSaid = text;
+        } catch (e) { this.log('guide file: ' + e.message); }
+    };
+    if (now) { if (this.rgWrite) clearTimeout(this.rgWrite); write(); return; }
+    if (!this.rgWrite) this.rgWrite = setTimeout(() => this.guard(write), 250);
+};
+// the QR log's first page: the receiver, what the tap said, the probe's code
+Daemon.prototype.rgSnapshot = function () {
+    const r = this.rg;
+    const s = r ? r.g.snapshot() : null;
+    return 'route guidance receiver=' + (r ? 'on' : 'off') + ' tap=' + (r ? r.tap : '-') + (r ? ' msgs=' + r.counts.msg + ' rg=' + r.counts.rg + ' bad=' + r.counts.bad : '') +
+        ' route=' + (s ? s.st + (s.src ? '/' + s.src : '') : '-') + ' probe=' + (this.rgProbe ? this.rgProbe.code : '-');
 };
 // hello {app, lang?, region?, splitMap?}. Older clients leave the receiver preference untouched.
 Daemon.prototype.hello = function (m) {
@@ -3126,7 +3213,7 @@ Daemon.prototype.qrLog = async function (m) {
         const ver = /^[\d.]{1,12}$/.test(String(m.app)) ? String(m.app) : 'unknown';
         const head = ['service ' + VERSION + ', app ' + ver];
         const tail = (this.audio.diag || []).concat(health.map((h) => 'health ' + h.key + ' ' + (h.ok ? 'ok' : 'FAIL') + ' ' + h.text));
-        const text = qrTimeline([['a', app], ['s', this.ring], ['v', tailLines(path.join(this.opts.logDir, 'ytdec.log'), 300)]], head.concat(tail, [await this.mapSnapshot()]), QR_MAX);
+        const text = qrTimeline([['a', app], ['s', this.ring], ['v', tailLines(path.join(this.opts.logDir, 'ytdec.log'), 300)]], head.concat(tail, [await this.mapSnapshot(), this.rgSnapshot()]), QR_MAX);
         const k = this.known(), salt = crypto.randomBytes(16).toString('hex');
         const out = redactLog(text, k, salt, this.opts.cacheDir);
         this.log('qr log: ' + out.length + ' characters');
@@ -4241,6 +4328,8 @@ Daemon.prototype.close = async function () {
     this.closed = true;   // no download starts from here (a stop, a late client-gone)
     if (this.micHeld) { clearTimeout(this.micHeld.timer); this.micHeld = null; }
     this.timers.forEach(clearInterval);
+    if (this.rg) { this.rg.stop(); this.rg = null; }
+    if (this.rgWrite) { clearTimeout(this.rgWrite); this.rgWrite = null; }
     [this.spare, this.extracting, this.ytdlpRun].forEach((x) => { if (x) { try { x.child.kill('SIGKILL'); } catch (e) { /* gone */ } } });
     this.spare = this.extracting = this.ytdlpRun = null;
     this.account.close();

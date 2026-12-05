@@ -120,7 +120,9 @@ class Settings {
     item(key) { return this.schema.find((s) => s.key === key); }
     enabled(key) {
         const s = this.item(key);
-        return !s || !s.enabledWhen || s.enabledWhen.every((parent) => this.get(parent) === true);
+        // a bool parent: on; a choice parent (MyTube's Screen split): any value but "off"
+        const on = (v) => v === true || (typeof v === 'string' && v !== '' && v !== 'off');
+        return !s || !s.enabledWhen || s.enabledWhen.every((parent) => on(this.get(parent)));
     }
     /** Human text for the current value of a setting. */
     display(key) {

@@ -125,6 +125,60 @@ function mapDiag(line) {
     if (f.ki === undefined || f.woc === undefined || !/^\d+$/.test(f.packets || '') || !/^\d+$/.test(f.wocpk || '') || !/^\d+$/.test(f.rejoins || '')) return '';
     return 'KI ' + f.ki + ' | WOC ' + f.woc + (f.woc === 'none' ? '' : ' ' + f.wocpk) + ' | MyTube ' + f.packets + (f.rejoins !== '0' ? ' | rejoin ' + f.rejoins : '');
 }
+// service 0.1.11+: CarPlay route guidance (rg.js), one JSON line {v:1, tap, probe?, g?}: the phone's own turn-by-turn data
+// (Kakao Navi, Apple Maps, TMAP...) for MyTube's card over the map half (not BMW's turn box). tap: none (not connected
+// yet: the probe's code says what the car offers), hello (connected), live (a message received). g: what to draw.
+const GUIDE = process.env.MGU_YT_GUIDE || '/run/driveview-d/guide';
+const MAP_ASPECT = 1088 / 480;                            // the cluster map's picture (Maps on cluster): the bands above and below it are free
+const GUIDE_STR = (v) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 160) : undefined);
+const GUIDE_NUM = (v, lo, hi) => (typeof v === 'number' && isFinite(v) && v >= lo && v <= hi ? v : undefined);
+function guideMan(m) {
+    if (!m || typeof m !== 'object') return null;
+    const t = GUIDE_NUM(m.t, 0, 255);
+    if (t === undefined) return null;
+    const o = { t: t, a: GUIDE_NUM(m.a, -180, 180), s: GUIDE_NUM(m.s, 0, 1), road: GUIDE_STR(m.road), desc: GUIDE_STR(m.desc), dist: GUIDE_NUM(m.dist, 0, 1e8) };
+    return o;
+}
+// the file's line, checked field by field (it comes from another process): null when it is not one
+function guideDoc(raw) {
+    let d;
+    try { d = JSON.parse(String(raw || '')); } catch (e) { return null; }
+    if (!d || typeof d !== 'object' || d.v !== 1 || ['none', 'hello', 'live'].indexOf(d.tap) < 0) return null;
+    const o = { tap: d.tap, probe: typeof d.probe === 'string' && /^[\x20-\x7e]{1,200}$/.test(d.probe) ? d.probe : '' };
+    const g = d.g;
+    if (g && typeof g === 'object' && GUIDE_NUM(g.st, 0, 6) !== undefined) {
+        o.g = { st: g.st, src: GUIDE_STR(g.src), dist: GUIDE_NUM(g.dist, 0, 1e8), du: GUIDE_NUM(g.du, 0, 4), dt: GUIDE_STR(g.dt), road: GUIDE_STR(g.road),
+            dest: GUIDE_STR(g.dest), left: GUIDE_NUM(g.left, 0, 1e8), time: GUIDE_NUM(g.time, 0, 1e7), cur: guideMan(g.cur), next: guideMan(g.next), lanes: null };
+        if (Array.isArray(g.lanes)) {
+            o.g.lanes = g.lanes.slice(0, 10).map((l) => ({ st: GUIDE_NUM(l && l.st, 0, 2) || 0, a: (l && Array.isArray(l.a) ? l.a : []).map((a) => GUIDE_NUM(a, -180, 180)).filter((a) => a !== undefined).slice(0, 4), h: GUIDE_NUM(l && l.h, -180, 180) }));
+            if (!o.g.lanes.length) o.g.lanes = null;
+        }
+    }
+    return o;
+}
+// the turn as a picture: {k: turn (a: degrees, negative left) | uturn (a: -1 left, 1 right) | round (a: the exit's angle
+// or none, n: the exit's number) | arrive (a: the side or none)}. Apple's CarPlay maneuver types (the CPManeuverType
+// list as luka-dev/mib2q-carplay-rgi documents it); a type that names its side keeps it, a generic one (start, ramps,
+// highway changes) takes the phone's angle. s: the side of the road (0 right-hand traffic, as in Korea).
+const TURN_DEG = { 0: 0, 3: 0, 5: 0, 15: 0, 16: 0, 17: 0, 1: -90, 2: 90, 20: -90, 21: 90, 13: -35, 14: 35, 22: -40, 23: 40, 47: -135, 48: 135, 49: -45, 50: 45, 52: -30, 53: 30 };
+function turnShape(m) {
+    const t = m.t, has = typeof m.a === 'number', left = m.s === 1;
+    if (t === 10 || t === 12 || t === 27) return { k: 'arrive' };
+    if (t === 24 || t === 25) return { k: 'arrive', a: t === 24 ? -90 : 90 };
+    if (t === 4 || t === 18 || t === 26) return { k: 'uturn', a: has && m.a > 0 ? 1 : has && m.a < 0 ? -1 : left ? 1 : -1 };
+    if (t === 6 || t === 7 || t === 19 || (t >= 28 && t <= 46)) return { k: 'round', a: has ? m.a : t === 19 ? 180 : undefined, n: t >= 28 ? t - 27 : 0, left: left };
+    if (t === 8 || t === 9) return { k: 'turn', a: has ? m.a : (left ? -1 : 1) * (t === 8 ? 40 : 30) };
+    if (TURN_DEG[t] !== undefined) return { k: 'turn', a: TURN_DEG[t] };
+    return { k: 'turn', a: has ? m.a : 0 };
+}
+// 450m, 4.7km, 12.3km, 120km (the phone's own text in miles, yards or feet)
+function guideDist(m, du, dt) {
+    if (du === 1 || du === 3 || du === 4) return dt ? dt + ' ' + ['', 'mi', '', 'yd', 'ft'][du] : '';
+    if (typeof m !== 'number') return dt || '';
+    const r = m < 50 ? Math.round(m / 5) * 5 : Math.round(m / 10) * 10;
+    if (r < 1000) return r + 'm';
+    return (m < 99950 ? (Math.round(m / 100) / 10).toFixed(1) : String(Math.round(m / 1000))) + 'km';
+}
 const POOL0 = 8, POOL = 56;                               // picture ids POOL0.. for the thumbs drawn (a pool, by video)
 let TOP = 38;                                            // the page shows from here down (the kit: y 38..520 + extra; fill: 12, inset())
 const RAIL0 = 116, TILE_X = 136;                         // the icon rail, x 12..116, and the first tile's left
@@ -934,6 +988,8 @@ mgu.run({
 
         /* ---------- video gate: on screen and parked; else off (sound plays on) ---------- */
         let ino = null, videoShown = false, mapIno = null, mapState = null, mapStateAt = 0, mapInfo = '', mapLogged = '', mapCp = null;
+        let guide = null, guideRaw = '', guideAt = 0, guideLogged = '';   // the route guidance card's (GUIDE)
+        const guideOn = () => settings.get('map_guide') !== false;
         const gpu = () => (ctx.display && ctx.display.gpu && ctx.display.gpu.native ? ctx.display.gpu : null);
         function sync() {
             const shown = ui.isVisible('VIEW') && (!ui.hasFocus || ui.hasFocus('VIEW'));
@@ -989,6 +1045,21 @@ mgu.run({
                 dirty = true;
             }
             if (g && nextMap !== null) g.video(MAP_ID, MAP_PATH);
+            // the route guidance card's line, read twice a second while the split map shows with the card on
+            if (g && shown && mode === 'player' && splitLayout() && guideOn()) {
+                if (Date.now() - guideAt >= 450) {
+                    guideAt = Date.now();
+                    let raw = '';
+                    try { raw = fs.readFileSync(GUIDE, 'utf8').slice(0, 16384); } catch (e) { raw = ''; }
+                    if (raw !== guideRaw) {
+                        guideRaw = raw;
+                        guide = guideDoc(raw);
+                        const said = guide ? guide.tap + ' ' + (guide.g ? 'route ' + guide.g.st + (guide.g.src ? ' ' + guide.g.src : '') : 'no route') : 'no file';
+                        if (said !== guideLogged) { log.info('route guidance: ' + said + (guide && guide.probe ? ' (' + guide.probe + ')' : '')); guideLogged = said; }
+                        dirty = true;
+                    }
+                }
+            } else if (guide || guideRaw) { guide = null; guideRaw = ''; dirty = true; }
             ino = cur;
             const on = !!(cur && g);
             if (on !== videoShown) { videoShown = on; dirty = true; }
@@ -1674,6 +1745,125 @@ mgu.run({
             if (side === 'map-right') return { x, w: half, mapX: x + half, mapW: w - half };
             return { x, w, mapW: 0 };
         }
+        // A turn arrow in a box of side S around (cx, cy): the stem from below, the turn at its angle (turnShape)
+        function turnGlyph(cv, sh, cx, cy, S, c, dim) {
+            const lw = 0.15 * S, hl = 0.27 * S, hw = 0.25 * S, R = Math.PI / 180;
+            const head = (tip, dx, dy) => {
+                const bx = tip[0] - dx * hl, by = tip[1] - dy * hl;
+                cv.quad([tip, [bx + dy * hw, by - dx * hw], [bx, by], [bx - dy * hw, by + dx * hw]], c);
+            };
+            const joint = (p) => cv.circle(p[0], p[1], lw / 2, c);
+            if (sh.k === 'uturn') {
+                const s = sh.a < 0 ? -1 : 1, r = 0.18 * S, ty = cy - 0.12 * S, up = cx - s * r, down = cx + s * r;
+                cv.line(up, cy + 0.42 * S, up, ty, lw, c);
+                cv.arc(cx, ty, r - lw / 2, r + lw / 2, -90, 90, c);
+                cv.line(down, ty, down, cy + 0.12 * S, lw, c);
+                head([down, cy + 0.12 * S + hl], 0, 1);
+                return;
+            }
+            if (sh.k === 'round') {
+                const r = 0.19 * S, oy = cy - 0.06 * S;
+                cv.line(cx, cy + 0.42 * S, cx, oy + r, lw, c);
+                cv.arc(cx, oy, r - lw * 0.4, r + lw * 0.4, 0, 360, dim || c);
+                if (typeof sh.a === 'number') {
+                    const a = sh.a, from = 180, to = sh.left ? (a < 180 ? a + 360 : a) : a;
+                    cv.arc(cx, oy, r - lw / 2, r + lw / 2, Math.min(from, to), Math.max(from, to), c);
+                    const dx = Math.sin(a * R), dy = -Math.cos(a * R), p = [cx + dx * r, oy + dy * r], q = [cx + dx * (0.44 * S - hl), oy + dy * (0.44 * S - hl)];
+                    cv.line(p[0], p[1], q[0], q[1], lw, c);
+                    head([cx + dx * 0.44 * S, oy + dy * 0.44 * S], dx, dy);
+                } else if (sh.n) cv.text(String(sh.n), cx, oy + 0.11 * S, 0.3 * S, c, { literal: true, font: 'bold', align: 'center' });
+                return;
+            }
+            if (sh.k === 'reroute') {
+                const r = 0.3 * S, e = 330 * R, dx = Math.cos(e), dy = Math.sin(e);
+                cv.arc(cx, cy, r - lw / 2, r + lw / 2, 50, 330 - (hl / r) / R * 0.5, c);
+                head([cx + Math.sin(e) * r + dx * hl * 0.5, cy - Math.cos(e) * r + dy * hl * 0.5], dx, dy);
+                return;
+            }
+            if (sh.k === 'arrive') {
+                const ox = typeof sh.a === 'number' ? (sh.a < 0 ? -0.16 : 0.16) * S : 0;
+                cv.line(cx, cy + 0.42 * S, cx, cy + 0.05 * S, lw, c);
+                cv.circle(cx + ox, cy - 0.14 * S, 0.2 * S, c);
+                cv.circle(cx + ox, cy - 0.14 * S, 0.08 * S, '#0b2a6b');
+                return;
+            }
+            const a = Math.max(-150, Math.min(150, sh.a || 0)), dx = Math.sin(a * R), dy = -Math.cos(a * R);
+            const shift = -dx * 0.16 * S, sharp = Math.abs(a) >= 110;
+            const B = [cx + shift, cy + 0.44 * S], J = [cx + shift, cy + (sharp ? -0.06 : a === 0 ? 0.1 : 0.04) * S];
+            const L = (a === 0 ? 0.52 : 0.4) * S, E = [J[0] + dx * L, J[1] + dy * L];
+            if (a === 0) cv.line(B[0], B[1], E[0], E[1] + hl * 0.9, lw, c);   // straight: one stem up to the head
+            else { cv.line(B[0], B[1], J[0], J[1], lw, c); joint(J); cv.line(J[0], J[1], E[0] - dx * hl * 0.9, E[1] - dy * hl * 0.9, lw, c); }
+            head(E, dx, dy);
+        }
+        // the card over the map half (x, y, w, h): the turn, its distance and road in the band above the map, the next
+        // turn, the lanes and what is left in the band below; padL keeps clear of the HMI's home button
+        function drawGuide(cv, x, y, w, h, padL) {
+            if (!guide) return;
+            const g = guide.g;
+            const mw = Math.min(w, h * MAP_ASPECT), mh = mw / MAP_ASPECT, band = (h - mh) / 2;
+            const bh = Math.max(h * 0.15, Math.min(h * 0.2, band - 14)), k = bh / 132;
+            const x0 = x + padL, cw = Math.min(w - padL - 16, 640 * k), y0 = y + Math.max(8, (band - bh) / 2);
+            const LITW = { literal: true, font: 'bold' };
+            if (!g) {
+                // nothing connected yet (stage 1: the probe looks at the car): one quiet line and the probe's code
+                if (guide.tap !== 'none') return;
+                const s = 22 * k, t1 = translate('CarPlay route guidance is not connected yet');
+                const tw = Math.min(w - padL - 16, Math.max(cv.textWidth(t1, s, LIT), guide.probe ? cv.textWidth(guide.probe, s * 0.7, LIT) : 0) + 40 * k);
+                cv.roundRect(x0, y0, tw, guide.probe ? 64 * k : 44 * k, 14 * k, '#000000b3');
+                cv.text(fit(cv, t1, s, tw - 40 * k, LIT), x0 + 20 * k, y0 + 30 * k, s, '#c9d3e6', LIT);
+                if (guide.probe) cv.text(fit(cv, guide.probe, s * 0.7, tw - 40 * k, LIT), x0 + 20 * k, y0 + 54 * k, s * 0.7, '#8a94a8', LIT);
+                return;
+            }
+            const BLUE = '#1d4fb8', NAVY = '#163a86';
+            cv.roundRect(x0, y0, cw, bh, 24 * k, BLUE);
+            const tx = x0 + bh * 1.02, tw = cw - bh * 1.02 - 24 * k;
+            const cur = g.cur;
+            const big = (s) => cv.text(fit(cv, s, 60 * k, tw, LITW), tx, y0 + 72 * k, 60 * k, '#ffffff', LITW);
+            const sub = (s) => { if (s) cv.text(fit(cv, s, 30 * k, tw, LIT), tx, y0 + 114 * k, 30 * k, '#dfe8ff', LIT); };
+            const word = (s) => cv.text(fit(cv, translate(s), 44 * k, tw, LITW), tx, y0 + 70 * k, 44 * k, '#ffffff', LITW);
+            if (g.st === 5) { turnGlyph(cv, { k: 'reroute' }, x0 + bh * 0.54, y0 + bh / 2, bh * 0.74, '#ffffff'); word('Rerouting'); sub(g.road); }
+            else if (g.st === 3 || g.st === 4) { word('Finding the route'); sub(g.dest); }
+            else if (g.st === 6) { turnGlyph(cv, { k: 'turn', a: 0 }, x0 + bh * 0.54, y0 + bh / 2, bh * 0.74, '#ffffff'); word('Head to the route'); sub(g.dest); }
+            else if (g.st === 2) { turnGlyph(cv, { k: 'arrive' }, x0 + bh * 0.54, y0 + bh / 2, bh * 0.74, '#ffffff'); word('Arrived'); sub(g.dest); }
+            else {
+                if (cur) turnGlyph(cv, turnShape(cur), x0 + bh * 0.54, y0 + bh / 2, bh * 0.8, '#ffffff', '#4d72c9');
+                big(guideDist(g.dist, g.du, g.dt) || ' ');
+                sub(cur ? cur.road || cur.desc || g.road : g.road);
+            }
+            // below the map: the next turn (Kakao's second row), the lanes, what is left
+            const mb = y + h - band, rh = Math.max(h * 0.1, Math.min(h * 0.13, band - 16)), ry = mb + Math.max(8, (band - rh) / 2), q = rh / 94;
+            let lx = x0;
+            if (g.st === 1 && g.next) {
+                const nd = guideDist(g.next.dist), nw = rh * 1.05 + (nd ? cv.textWidth(nd, 36 * q, LITW) + 26 * q : 0);
+                cv.roundRect(lx, ry, nw, rh, 20 * q, NAVY);
+                turnGlyph(cv, turnShape(g.next), lx + rh * 0.55, ry + rh / 2, rh * 0.7, '#ffffff', '#3d5fae');
+                if (nd) cv.text(nd, lx + rh * 1.02, ry + rh / 2 + 13 * q, 36 * q, '#ffffff', LITW);
+                lx += nw + 16 * q;
+            }
+            let rx = x + w - 16;
+            if (g.left !== undefined || g.time !== undefined) {
+                const mins = g.time === undefined ? null : Math.max(1, Math.round(g.time / 60));
+                const tt = mins === null ? '' : mins < 60 ? message('{n} min', { n: mins }) : message('{h} h {m} min', { h: Math.floor(mins / 60), m: mins % 60 });
+                const s = [g.left !== undefined ? guideDist(g.left) : '', tt].filter(Boolean).join(' · ');
+                const sw = cv.textWidth(s, 30 * q, LITW) + 40 * q;
+                rx -= sw;
+                cv.roundRect(rx, ry + rh * 0.18, sw, rh * 0.64, rh * 0.32, '#000000b3');
+                cv.text(s, rx + 20 * q, ry + rh / 2 + 11 * q, 30 * q, '#ffffff', LITW);
+                rx -= 16 * q;
+            }
+            if (g.st === 1 && g.lanes) {
+                const n = g.lanes.length, lw = Math.min(56 * q, (rx - lx) / Math.max(1, n));
+                if (lw >= 24 * q) {
+                    const lx0 = lx + (rx - lx - lw * n) / 2;
+                    cv.roundRect(lx0 - 8 * q, ry, lw * n + 16 * q, rh, 16 * q, '#000000b3');
+                    g.lanes.forEach((l, i) => {
+                        const cx = lx0 + lw * (i + 0.5), on = l.st > 0, col = l.st === 2 ? '#7fd3ff' : on ? '#ffffff' : '#596273';
+                        (l.a.length ? l.a : [0]).forEach((a) => turnGlyph(cv, { k: 'turn', a: a }, cx, ry + rh / 2, rh * 0.6, l.h !== undefined && l.h !== a && on ? '#8d97a8' : col));
+                        if (i) for (let d = 0; d < 3; d++) cv.fillRect(lx0 + lw * i - 1, ry + rh * (0.2 + d * 0.22), 2, rh * 0.12, '#8d97a8');
+                    });
+                }
+            }
+        }
         function pictures(cv, movie, y, h, allowMovie, sidePanel) {
             const movieW = movie.w - (sidePanel || 0);
             if (!movie.mapW) {
@@ -1689,6 +1879,7 @@ mgu.run({
                 if (why[1]) cv.text(fit(cv, translate(why[1]), size * 0.75, mapW - 32, {literal: true}), mapX + mapW / 2, y + h / 2 + size * 0.9, size * 0.75, C.dim, {literal: true, align: 'center'});
                 if (mapInfo) cv.text(fit(cv, mapInfo, size * 0.65, mapW - 32, {literal: true}), mapX + mapW / 2, y + h / 2 + size * (why[1] ? 2.2 : 1.3), size * 0.65, C.dim, {literal: true, align: 'center'});
             }
+            if (guideOn()) drawGuide(cv, mapX, y, mapW, h, mapX === 0 ? 92 : 16);   // (the full player's map on the left: right of the home button)
             if (allowMovie) cv.video(VID, movie.x, y, movieW, h, 0);
             cv.fillRect(Math.max(mapX, movie.x) - 1, y, 2, h, C.edge);
         }

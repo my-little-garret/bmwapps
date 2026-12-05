@@ -92,6 +92,36 @@ RideTube와 MyTube는 차량 미디어 자원과 영상 공유 메모리 경로�
 
 주행 중 동영상이 꺼져 있으면 차량이 움직일 때 팟캐스트 화면으로 전환되고 소리는 계속 재생됩니다. 설정에는 화면 분할 항목의 이름만 회색으로 표시됩니다. 분할 재생 중에 주행 중 동영상을 끄면 지도 수신도 종료됩니다. 이전에 선택한 좌우 배치는 저장되며, 다시 켜고 동의하면 복원됩니다. 업데이트 후 실제 차량에서 카카오내비 신호와 동시 디코딩 성능 확인이 필요합니다.
 
+### 지도 위 길 안내 카드 (개발 중: 1단계)
+
+화면 분할의 지도 칸 위아래 빈 띠에 **휴대폰 내비가 CarPlay로 보내는 길 안내 데이터**로 마이튜브가 직접 그린 카드를 표시합니다. BMW 계기판의 회전 안내 상자는 쓰지 않습니다. **설정 → 화면 분할 바로 아래 → 지도 위 길 안내 카드**에서 켜고 끕니다(기본값 켬, 화면 분할을 켰을 때만 선택 가능).
+
+- **위쪽 띠:** 다음 회전 화살표, 남은 거리(예: `430m`, `4.7km`), 진입할 도로("중앙로 방면"). 재탐색·도착·경로 탐색 중 상태도 표시합니다.
+- **아래쪽 띠:** 그다음 회전과 거리, 휴대폰이 보낸 경우 차선 안내, 목적지까지 남은 거리와 시간.
+
+[지도 | 영상 미리보기](docs/previews/guide-map-left-ko.jpg) · [영상 | 지도와 차선 미리보기](docs/previews/guide-map-right-ko.jpg) · [회전교차로](docs/previews/guide-roundabout-ko.jpg) · [재탐색](docs/previews/guide-reroute-ko.jpg) · [연결 전 화면](docs/previews/guide-not-connected-ko.jpg)
+
+데이터는 아이폰이 CarPlay의 iAP2 Route Guidance 메시지(0x5201 안내 갱신, 0x5202 회전 정보, 0x5204 차선)로 보내는 값입니다. 카카오내비·Apple 지도·TMAP처럼 CarPlay 계기판 안내를 지원하는 앱이면 모두 해당합니다. 이 메시지는 차량의 `carplay` 프로세스(Cinemo) 안에서만 해석되므로 단계적으로 진행합니다.
+
+| 단계 | 내용 | 상태 |
+|---|---|---|
+| 1 (재생 서비스 0.1.11) | 카드 화면, 메시지 해석기, 수신기(`127.0.0.1:42160`), **차량 조사(읽기 전용)**: `carplay`가 불러온 Cinemo 라이브러리와 iAP2 심볼, `carplay.service` 설정을 확인해 지도 칸과 QR 로그 첫 장에 한 줄로 표시 | 이번 배포 |
+| 2 | 조사 결과로 확인한 심볼에 `rgtap`(`native/rgtap`)을 연결. CarPlay가 받은 메시지를 바꾸지 않고 복사만 해서 수신기로 보냄. 시작 실패 시 자동 해제 장치 포함 | 조사 결과 확인 후 |
+
+1단계에서는 카드 자리에 **"카플레이 길 안내가 아직 연결되지 않음"**과 조사 결과 한 줄이 표시됩니다(예: `RG carplay 13002 | dec NmeSDK>NmeVfs | snd … | cci NmeSDK>carplay | rgs 4 | env schedconfig+ef`).
+
+| 항목 | 뜻 |
+|---|---|
+| `RG carplay 13002` | CarPlay 프로세스와 실행 계정(uid) |
+| `dec` | iAP2 메시지 해석 함수 `NmeIAP2Message::Decode`를 정의한 라이브러리 `>` 그것을 불러 쓰는 라이브러리. `-`면 없음 |
+| `snd`, `cci` | iAP2 송신(`NmeTransport::Send`), Cinemo iAP2 객체 생성(`CinemoCreateIAP`)의 같은 정보 |
+| `rgs` | 길 안내 관련 심볼 수 |
+| `env` | `carplay.service`가 미리 불러오는 라이브러리(`+ef`: 환경 파일 사용, Maps on cluster 패치 경로) |
+
+이 한 줄이 보이는 화면 사진이나 **설정 → QR 로그**를 보내 주시면 2단계를 진행합니다. 조사는 파일을 읽기만 하고 CarPlay·차량 설정은 바꾸지 않습니다.
+
+메시지 구조는 같은 Cinemo 기반 차량에서 이 메시지를 읽은 공개 프로젝트의 문서를 참고했습니다: [luka-dev/mib2q-carplay-rgi](https://github.com/luka-dev/mib2q-carplay-rgi)(Audi MIB2, GPL-3.0), [nivanikov/EntryNav2-CarPlay-Cluster](https://github.com/nivanikov/EntryNav2-CarPlay-Cluster)(BMW EntryNav2). 카카오내비의 전송 방식(출처 이름 `카카오내비`, 현재 회전 0번·다음 회전 1번, "○○ 방면" 도로명, 각도 없는 회전교차로)은 [ch0iiih/HMG_Phone_Projection_TBT](https://github.com/ch0iiih/HMG_Phone_Projection_TBT)의 시험 기록을 참고했습니다. 이 프로젝트들의 코드는 복사하지 않았습니다.
+
 ### QR 로그로 차량 로그 꺼내기
 
 문제가 생기면 **설정 → QR 로그**(설정 목록 맨 아래)를 엽니다. 최근 로그가 QR 코드 여러 장(최대 8장)으로 표시됩니다. **다음 페이지**를 누르며 휴대폰 카메라로 모든 페이지를 찍어 보내 주시면 됩니다. 1페이지에 가장 최근 기록과 상태 확인 결과가 들어 있습니다. 잘 읽히지 않으면 **보통 보기** 버튼을 한 번 눌러 **크게 보기**로 바꿉니다(한 장에 담기는 양이 줄어 페이지가 늘어납니다).

@@ -405,6 +405,7 @@ async function appFrames() {
     const mapFile = process.env.MGU_YT_MAP = path.join(dir, 'mgu-video-mytube-map');
     const mapStatus = process.env.MGU_YT_MAP_STATUS = path.join(dir, 'map-status');
     const cpStatus = process.env.MGU_YT_CP_STATUS = path.join(dir, 'carplay-patch');
+    const guideFile = process.env.MGU_YT_GUIDE = path.join(dir, 'guide');
     const vfile = process.env.MGU_YT_VIDEO = path.join(dir, 'mgu-video-driveview');
     const { headUnit } = require('./hu-stub');
     const hu = headUnit(stage, { dataDir: dir, fresh: true, image: () => Promise.resolve(), log: quiet });
@@ -706,6 +707,56 @@ async function appFrames() {
                 await shows('state=decoder-init-failed', ['Could not decode the CarPlay map']);
                 await shows('state=something-new', ['Waiting for the CarPlay map']);
             } finally { RP.text = otx; try { fs.unlinkSync(mapStatus); } catch (e) { /* gone */ } }
+        }
+        { // (0.1.16) the route guidance card (service 0.1.11's guide file): CarPlay's own turn-by-turn data over the map half
+            const RP = require(path.join(hu.kitDir, 'record')).Recorder.prototype, otx = RP.text, seen = [];
+            RP.text = function (str) { seen.push(String(str)); return otx.apply(this, arguments); };
+            const F = require('../../native/driveview-d/test/rg_frames.js'), rg = require('../../native/driveview-d/rg.js');
+            const kakao = () => { const r = new rg.Receiver({ log: () => {} }); F.KAKAO.forEach((m) => r.datagram(F.datagram(1, 9, m), { address: '127.0.0.1' })); return r; };
+            const shows = async (text, want, not) => {
+                if (text === null) { try { fs.unlinkSync(guideFile); } catch (e) { /* none */ } } else fs.writeFileSync(guideFile, text);
+                await sleep(600); seen.length = 0; await hu.loopFn();
+                (want || []).forEach((w) => assert.ok(seen.indexOf(w) >= 0, '"' + w + '" in ' + seen.join('|')));
+                (not || []).forEach((w) => assert.ok(seen.every((x) => x.indexOf(w) < 0), '"' + w + '" not in ' + seen.join('|')));
+            };
+            try {
+                await shows(null, [], ['CarPlay route guidance']);
+                await shows(rg.guideText(null, 'RG carplay 13002 | dec NmeSDK>NmeVfs | cci NmeSDK>carplay'), ['CarPlay route guidance is not connected yet', 'RG carplay 13002 | dec NmeSDK>NmeVfs | cci NmeSDK>carplay']);
+                const r = kakao();
+                await shows(rg.guideText(r), ['430m', '중앙로 방면', '4.7km', '12.3km · 18 min'], ['not connected']);
+                r.g.onMessage(F.update({ timeLeft: 3900, dist: 1260 }));
+                await shows(rg.guideText(r), ['1.3km', '12.3km · 1 h 5 min']);
+                r.g.onMessage(F.lanes({ index: 2, lanes: [{ status: 0, angles: [-90] }, { status: 2, angles: [0] }, { status: 1, angles: [0, 90], hi: 0 }] }));
+                r.g.onMessage(F.update({ laneIndex: 2, laneShowing: 1 }));
+                await shows(rg.guideText(r), ['1.3km']);
+                r.g.onMessage(F.update({ state: 5 }));
+                await shows(rg.guideText(r), ['Rerouting'], ['1.3km']);
+                r.g.onMessage(F.update({ state: 2 }));
+                await shows(rg.guideText(r), ['Arrived', '시청역']);
+                r.g.onMessage(F.update({ state: 0 }));
+                r.tap = 'hello';
+                await shows(rg.guideText(r), [], ['Arrived', 'not connected']);
+                // every maneuver type and the other states draw without a throw
+                for (let ty = 0; ty < 56; ty++) {
+                    const x = kakao();
+                    x.g.onMessage(F.maneuver({ index: 0, type: ty, exitAngle: ty % 3 ? (ty * 37) % 361 - 180 : undefined }));
+                    x.g.onMessage(F.maneuver({ index: 1, type: (ty + 7) % 56 }));
+                    fs.writeFileSync(guideFile, rg.guideText(x));
+                    await sleep(500); await hu.loopFn();
+                }
+                for (const st of [3, 4, 6]) { const x = kakao(); x.g.onMessage(F.update({ state: st })); await shows(rg.guideText(x), [st === 6 ? 'Head to the route' : 'Finding the route']); }
+                // not a guide line: nothing drawn, nothing thrown
+                await shows('{"v":1,"tap":"live","g":{"st":"1; rm","cur":7}}\n', [], ['430m', 'not connected']);
+                await shows('not json', [], ['430m']);
+                await shows('{"v":2,"tap":"none"}', [], ['not connected']);
+                // the setting off: no card
+                fs.writeFileSync(guideFile, rg.guideText(kakao()));
+                hu.ctx.settings.set('map_guide', false);
+                await shows(rg.guideText(kakao()), [], ['430m']);
+                hu.ctx.settings.set('map_guide', true);
+                await shows(rg.guideText(kakao()), ['430m']);
+            } finally { RP.text = otx; try { fs.unlinkSync(guideFile); } catch (e) { /* gone */ } }
+            console.log('ok   (0.1.16) route guidance card: the turn, its distance and road, the next turn, what is left, the states; off with its setting');
         }
         fs.writeFileSync(mapFile, Buffer.alloc(128));
         await sleep(350); await hu.loopFn();
@@ -1757,6 +1808,7 @@ async function wp5Frames(x) {
     assert.strictEqual(disp.sheet.rows().length, hu.ctx.settings.schema.filter((s) => !s.hidden).length + 1, 'every setting there, then QR log (0.1.6)');
     assert.deepStrictEqual(uiOpened, [], 'not the HMI menu');
     assert.deepStrictEqual(disp.sheet.rows()[1], { label: 'Screen split', disabled: true });
+    assert.deepStrictEqual(disp.sheet.rows()[2], { label: 'Turn-by-turn card on the map', disabled: true }, '(0.1.16) the card right under Screen split, locked with it');
     disp.sheet.focus = 1; disp.sheet.press();
     assert.strictEqual(disp.sheet.open, null, 'a disabled split row cannot open with the controller');
     disp.sheet.focus = 0; disp.sheet.choose();
@@ -1778,8 +1830,11 @@ async function wp5Frames(x) {
     assert.strictEqual(disp.sheet.open.key, 'screen_split');
     disp.sheet.sub = 2; disp.sheet.choose();
     await until(() => d.cmds('hello').slice(-1)[0].splitMap, 2000, 'receiver started');
+    assert.strictEqual(disp.sheet.rows()[2].disabled, undefined, 'a split on: the card setting can be used');
+    assert.strictEqual(hu.ctx.settings.enabled('map_guide'), true);
     disp.sheet.focus = 0; disp.sheet.choose();
     await until(() => !d.cmds('hello').slice(-1)[0].splitMap, 2000, 'receiver stopped');
+    assert.strictEqual(hu.ctx.settings.enabled('map_guide'), false, 'Video while driving off: the card setting locked too');
     assert.strictEqual(disp.sheet.rows()[1].disabled, true);
     disp.sheet.focus = 0; disp.sheet.choose();
     await sleep(300); await drawn();

@@ -224,6 +224,52 @@ async function main() {
         Object.assign(d.opts, saved);
         delete d.opts.mapSystemctl;
     });
+    await t('route guidance (0.1.11): the receiver and the guide file with the split screen, a probe of each carplay, its guidance gone with it', async () => {
+        const F = require('./rg_frames.js');
+        const root = fs.mkdtempSync(path.join(tmp, 'rg-')), proc = path.join(root, 'proc');
+        fs.mkdirSync(proc);
+        const run = (pid, comm) => { fs.mkdirSync(path.join(proc, String(pid))); fs.writeFileSync(path.join(proc, String(pid), 'comm'), comm + '\n'); };
+        run(1, 'systemd');
+        run(812, 'carplay');
+        const guide = path.join(root, 'guide'), marker = path.join(stateDir, 'map-enabled');
+        const saved = { procDir: d.opts.procDir, guideFile: d.opts.guideFile, rgPort: d.opts.rgPort, rgProbeMs: d.opts.rgProbeMs, cpFile: d.opts.cpFile };
+        Object.assign(d.opts, { procDir: proc, guideFile: guide, rgPort: 0, rgProbeMs: 0, cpFile: null });
+        const shows = [];
+        d.opts.mapSystemctl = (file, args, opt, done) => { if (args[0] === 'show') shows.push(args[1]); done(null, args[0] === 'show' ? 'User=cia_13002\n' : ''); };
+        const doc = () => JSON.parse(fs.readFileSync(guide, 'utf8'));
+        try {
+            d.setMapEnabled(true);
+            assert.ok(d.rg && fs.existsSync(guide), 'the receiver and its file with the split screen');
+            await waitUntil(() => doc().probe);
+            assert.strictEqual(doc().probe, 'RG carplay ? | dec - | snd - | cci - | rgs 0 | env -');
+            assert.deepStrictEqual(shows, ['carplay.service']);
+            assert.strictEqual(doc().tap, 'none');
+            assert.ok(/route guidance receiver=on tap=none msgs=0 rg=0 bad=0 route=- probe=RG carplay/.test(d.rgSnapshot()), d.rgSnapshot());
+            d.rgTick();
+            assert.strictEqual(shows.length, 1, 'one probe a carplay');
+            await waitUntil(() => d.rg.sock && d.rg.sock.address().port);
+            const port = d.rg.sock.address().port, c = require('dgram').createSocket('udp4');
+            for (const m of [F.datagram(2, 812, Buffer.from('test'))].concat(F.KAKAO.map((x) => F.datagram(1, 812, x)))) await new Promise((r) => c.send(m, port, '127.0.0.1', r));
+            c.close();
+            await waitUntil(() => doc().g && doc().g.dist === 430);
+            assert.strictEqual(doc().tap, 'live');
+            assert.strictEqual(doc().g.cur.road, '중앙로 방면');
+            assert.ok(/tap=live msgs=5 rg=5 bad=0 route=1\/카카오내비 /.test(d.rgSnapshot()), d.rgSnapshot());
+            // that carplay ended: its guidance goes; a new one is probed again
+            fs.writeFileSync(path.join(proc, '812', 'comm'), 'x\n');
+            require('child_process').execFileSync('rm', ['-rf', path.join(proc, '812')]);
+            run(900, 'carplay');
+            d.rgTick();
+            await waitUntil(() => !doc().g && shows.length === 2);
+            assert.strictEqual(doc().tap, 'hello');
+            d.setMapEnabled(false);
+            assert.ok(!d.rg && !fs.existsSync(guide) && !fs.existsSync(marker), 'off with the split screen');
+        } finally {
+            if (d.rg) { d.rg.stop(); d.rg = null; }
+            Object.assign(d.opts, saved);
+            delete d.opts.mapSystemctl;
+        }
+    });
     await t('leftover 1046 connection removed at start, others kept', async () => {
         assert.deepStrictEqual(called('disconnect').map((x) => x.a.mainConnectionID), [7]);
         assert.ok(conns.some((x) => x.mainConnectionID === 15));
@@ -4527,14 +4573,18 @@ async function main() {
             assert.ok(later > 0 && /^00:00:00 a WARN later, from \[email\] about v#[0-9a-f]{4}$/.test(ls[later + 1]), 'the app\'s lines redacted too: ' + ls[later + 1]);
             const hs = ls.filter((l) => /^health /.test(l));
             assert.deepStrictEqual(hs.map((l) => l.split(' ')[1]), H.KEYS, 'each health key, in order');
-            assert.deepStrictEqual(ls.slice(-H.KEYS.length - 1, -1), hs);
-            const snapshot = ls[ls.length - 1];
+            assert.deepStrictEqual(ls.slice(-H.KEYS.length - 2, -2), hs);
+            const snapshot = ls[ls.length - 2];
             assert.ok(snapshot.includes('unit=loaded/active/running result=success exit=0 receiver=' + receiver));
+            // 0.1.11: route guidance last (the receiver is off in this daemon)
+            const rgLine = ls[ls.length - 1];
+            assert.strictEqual(rgLine, 'route guidance receiver=off tap=- route=- probe=-');
             const qr = require('../../../kit/runtime/qrlog.js');
             for (const size of Object.keys(qr.SIZES)) {
                 const first = qr.pages(text, size, 'mytube 0.1.12')[0];
                 const payload = require('zlib').inflateRawSync(first.slice(first.indexOf(10) + 1)).toString();
                 assert.ok(payload.includes(snapshot), 'receiver snapshot on QR page 1 at ' + size);
+                assert.ok(payload.includes(rgLine), 'route guidance on QR page 1 at ' + size);
             }
             const older = 'state=no-keyframe packets=39 nal=8 sps=0 pps=0 idr=0 frames=0 errors=0';
             x.opts.mapSystemctl = (cmd, args, opts, done) => done(null, 'LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nExecMainStatus=0\nStatusText=' + older);

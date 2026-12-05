@@ -500,9 +500,26 @@ JSON block of the page that its script reads. The trust boundaries:
   200 characters) and carries it out as a tap would (the parked rule, the screen).
   The remote cannot be turned on while `ctl.sock` is shared with every app (else any app could open the port).
 
+## CarPlay route guidance (`rg.js`, 0.1.11)
+
+The split screen's turn-by-turn card. While the split screen's receiver is on (`state/map-enabled`):
+
+- a UDP receiver on `127.0.0.1:42160` takes the datagrams of `native/rgtap` (stage 2, not armed yet): `MTRG` | version 1 |
+  kind (1 message, 2 hello) | carplay's pid (u32 BE) | an iAP2 control message (`40 40 | len | msgid | TLVs`);
+- `Guidance` merges the phone's deltas (0x5201 update, 0x5202 maneuver by index, 0x5204 lanes by lane guidance index;
+  0x1D00, another source, the route's end or another carplay pid reset it) and `/run/driveview-d/guide` (0644, one JSON
+  line, replaced whole at most 4 times a second) says what the app draws:
+  `{"v":1,"tap":"none|hello|live","probe":"RG …","g":{"st":1,"src":"카카오내비","dist":430,"cur":{"t":2,"road":"…"},"next":{…},"left":12300,"time":1080,"lanes":[…]}}`;
+- each new carplay process is probed once, read-only, after `rgProbeMs` (30 s): the Cinemo/iAP2 objects it maps, which
+  of them defines and which imports `NmeIAP2Message::Decode`, `NmeTransport::Send`, `CinemoCreateIAP` and the route
+  guidance symbols (their `.dynsym`), and `systemctl show` of its unit (User, Environment, EnvironmentFiles, address
+  families...). The code line goes into the guide file and the QR log's first page (`route guidance … probe=`), the
+  detail into the log (`rg proc …`, `rg sym …`, `rg unit …`).
+
 ## Build and test
 
     node test/test_ytd.js           # fake someip, fake ytdec, fake fetcher, fake youtube.com, fake nft (the phone remote)
+    node test/test_rg.js            # 0.1.11: route guidance parser, state, receiver, probe (ELF fixtures need gcc)
     node test/test_thumb.js         # Node 8+: ffmpeg-made JPEGs (baseline, resampled, progressive via jpegtran); online part skipped offline
     python3.12 -I test/test_ytfetch.py   # ffmpeg fixtures, local Range server (head MP4, ranged == one stream); online part skipped offline
     node test/test_proxy.js         # the Store's proxy: parse, conf, env, CONNECT and SOCKS5 tunnels, fail closed
