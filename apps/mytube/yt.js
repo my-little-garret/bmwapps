@@ -156,6 +156,7 @@ class Model {
         this.ytdlpAuto = true;       // the yt-dlp updates setting, told to the daemon on every connect
         this.storeProxy = true;      // "Use the MGU Store's proxy", told the same way (cap proxy)
         this.ytdlp = null;           // the daemon's {auto, version, bundled, checking}; {unsupported: true} from an older one
+        this.noMapView = false;      // the service answered unknown cmd map_view (older than 0.1.12): not sent again this connection
         this.library = [];           // the downloads (cap download): [{id, title, channel, duration_s, ready, pct?, error?, auto?}]
         this.autoDl = 0;             // the auto-download setting (0: off), told to the daemon on every connect
         this.errorOffline = false;   // the last play error came with no network
@@ -179,7 +180,7 @@ class Model {
     setConnected(on) {
         this.connected = on;
         if (on) { this.send(Object.assign({ cmd: 'hello' }, this.hi)); this.send({ cmd: 'status' }); this.send({ cmd: 'auth_status' }); this.send({ cmd: 'positions' }); this.videoOn = null; this._video(); } else {
-            this.caps = []; this.clock = null; this.library = []; this.notes = null; this.ask = null; this.replies = null; this.avPending.clear(); this.moments = null;
+            this.caps = []; this.clock = null; this.noMapView = false; this.library = []; this.notes = null; this.ask = null; this.replies = null; this.avPending.clear(); this.moments = null;
             this.searching = false; this.state = 'idle'; this.pending.clear();
             this.auth = { state: 'unknown', code: null, url: null, msg: null };
             Object.keys(this.feeds).forEach((w) => { this.feeds[w].loading = false; });
@@ -311,6 +312,8 @@ class Model {
             if (m.cmd && /^not implemented /.test(m.msg)) return;
             // a daemon older than yt-dlp updates: its own yt-dlp, nothing wrong
             if (m.msg === 'unknown cmd ytdlp') { this.ytdlp = { unsupported: true }; this._changed(); return; }
+            // a service older than 0.1.12: the map as the phone sends it, nothing wrong
+            if (m.msg === 'unknown cmd map_view') { this.noMapView = true; return; }
             // a daemon older than the account commands: no sign-in, nothing wrong with playback
             if (/^unknown cmd (auth|auth_status|sign_out|feed)$/.test(m.msg)) { this.auth = { state: 'unsupported', code: null, url: null, msg: null }; this._changed(); return; }
             // a daemon older than playlists: the Playlists page says so, nothing wrong with playback

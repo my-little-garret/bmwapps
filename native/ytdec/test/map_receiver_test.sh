@@ -3,7 +3,8 @@
 # Host test of the central-display map receiver (map/map_receiver.cpp) with a fake AVB bridge that
 # replays real stream-15 packets (test/map_fake/fake_avb.cpp) and a fake decoder
 # (test/map_fake/decoder_msdk.h). Checks the state line the app shows the reason from, the frame
-# file, and that a join that fails is retried in the same process.
+# file, that a join that fails is retried in the same process, heading-up's square disc, and that a
+# picture already heading-up (flowing down the screen while the car heads east) is not turned again.
 #
 #   sh test/map_receiver_test.sh            (from native/ytdec; CXX as for make test)
 set -eu
@@ -59,7 +60,7 @@ sleep 2
 mode=$(stat -c %a "$work/run/map-status")
 line=$(cat "$work/run/map-status")
 kill "$pid"; wait "$pid" 2>/dev/null || true
-if [ "$mode" = 644 ] && echo "$line" | grep -Eq '^state=no-stream packets=0 nal=0 sps=0 pps=0 idr=0 frames=0 errors=0 rejoins=[01] ki=\? woc=none wocpk=0$'; then
+if [ "$mode" = 644 ] && echo "$line" | grep -Eq '^state=no-stream packets=0 nal=0 sps=0 pps=0 idr=0 frames=0 errors=0 rejoins=[01] ki=\? woc=none wocpk=0 up=north$'; then
     echo "ok   status file: 0644, one line: $line"
 else
     echo "FAIL status file: mode $mode, line '$line'"; fails=$((fails + 1))
@@ -80,7 +81,7 @@ FAKE_SCENARIO=none "$bin" 2>/dev/null & pid=$!
 sleep 7
 line=$(cat "$work/run/map-status")
 kill "$pid"; wait "$pid" 2>/dev/null || true
-if echo "$line" | grep -Eq '^state=no-stream packets=0 .* rejoins=2 ki=9 woc=joined wocpk=4321$'; then
+if echo "$line" | grep -Eq '^state=no-stream packets=0 .* rejoins=2 ki=9 woc=joined wocpk=4321 up=north$'; then
     echo "ok   coding, waze-on-cluster, joins again: $line"
 else
     echo "FAIL coding, waze-on-cluster, joins again: '$line'"; fails=$((fails + 1))
@@ -112,6 +113,69 @@ if [ "$code" = 1 ] && [ "$got" = decoder-init-failed ]; then
     echo "ok   decoder init failure: exit 1, state=$got"
 else
     echo "FAIL decoder init failure: exit $code, state=$got"; fails=$((fails + 1))
+fi
+
+# heading-up (driveview-d's map-view line): the frame is the turned 480x480 disc, the heading eased in
+# and said on the line; north-up again: the whole 1088x480 picture, the last one written again at once
+# the line replaced whole, as driveview-d writes it (rename)
+view() { printf '%s\n' "$1" > "$work/run/.view"; mv "$work/run/.view" "$work/run/map-view"; }
+size() { python3 -c 'import struct,sys; b=open(sys.argv[1],"rb").read(16); print("%dx%d" % struct.unpack("<II", b[8:16]))' "$work/frame" 2>/dev/null || echo none; }
+rm -f "$work/frame" "$work/run/map-status"
+view 'up=heading deg=90'
+FAKE_SCENARIO=full "$bin" 2>"$work/err" & pid=$!
+sleep 3
+s1=$(size); l1=$(cat "$work/run/map-status")
+view 'up=heading deg=200'
+sleep 2
+l2=$(cat "$work/run/map-status")
+view 'up=heading deg=-'
+sleep 1.5
+s3=$(size); l3=$(cat "$work/run/map-status")
+view 'up=north'
+sleep 1.5
+s4=$(size); l4=$(cat "$work/run/map-status")
+rm -f "$work/run/map-view"
+kill "$pid"; wait "$pid" 2>/dev/null || true
+if [ "$s1" = 480x480 ] && echo "$l1" | grep -Eq '^state=showing .* up=heading deg=90 pic=north told=0$' \
+   && echo "$l2" | grep -Eq ' up=heading deg=200 pic=north told=0$' && [ "$s3" = 480x480 ] && echo "$l3" | grep -Eq ' up=heading deg=- pic=north told=0$' \
+   && [ "$s4" = 1088x480 ] && echo "$l4" | grep -Eq '^state=showing .* up=north$'; then
+    echo "ok   heading-up: disc $s1 at 90, eased to 200, unknown heading held, north-up $s4"
+else
+    echo "FAIL heading-up: $s1 '$l1' / '$l2' / $s3 '$l3' / $s4 '$l4'"; sed 's/^/     /' "$work/err"; fails=$((fails + 1))
+fi
+
+# the phone's own heading-up (bird's-eye) view: driving east at 50 km/h the picture flows down, not
+# left - after three seconds of that it is written whole, as sent; flowing left it stays turned
+for flow in '0 30' '-30 0'; do
+    rm -f "$work/frame" "$work/run/map-status"
+    view 'up=heading deg=90 kmh=50'
+    FAKE_SCENARIO=full FAKE_DECODER_FLOW="$flow" "$bin" 2>"$work/err" & pid=$!
+    sleep 1.5
+    s1=$(size)
+    sleep 5.5
+    s2=$(size); l2=$(cat "$work/run/map-status")
+    rm -f "$work/run/map-view"
+    kill "$pid"; wait "$pid" 2>/dev/null || true
+    if [ "$flow" = '0 30' ]; then want=1088x480 pic=ahead; what="flowing down: heading-up already, shown as sent"
+    else want=480x480 pic=north; what="flowing against the heading: north-up, turned"; fi
+    if [ "$s1" = 480x480 ] && [ "$s2" = "$want" ] && echo "$l2" | grep -Eq " up=heading deg=90 pic=$pic told=[3-9]\$"; then
+        echo "ok   $what: $s1 then $s2 ($l2)"
+    else
+        echo "FAIL $what: $s1 then $s2 '$l2'"; sed 's/^/     /' "$work/err"; fails=$((fails + 1))
+    fi
+done
+# going slowly, or turning: nothing told
+rm -f "$work/frame" "$work/run/map-status"
+view 'up=heading deg=90 kmh=10'
+FAKE_SCENARIO=full FAKE_DECODER_FLOW='0 30' "$bin" 2>"$work/err" & pid=$!
+sleep 5
+s1=$(size); l1=$(cat "$work/run/map-status")
+rm -f "$work/run/map-view"
+kill "$pid"; wait "$pid" 2>/dev/null || true
+if [ "$s1" = 480x480 ] && echo "$l1" | grep -Eq ' pic=north told=0$'; then
+    echo "ok   at 10 km/h nothing told: still turned"
+else
+    echo "FAIL at 10 km/h: $s1 '$l1'"; fails=$((fails + 1))
 fi
 
 [ "$fails" = 0 ] && echo "map_receiver_test: all checks passed" || { echo "map_receiver_test: $fails failed"; exit 1; }

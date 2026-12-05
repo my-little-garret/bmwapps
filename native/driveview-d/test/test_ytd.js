@@ -270,6 +270,51 @@ async function main() {
             delete d.opts.mapSystemctl;
         }
     });
+    await t('map view (0.1.12): heading-up and the heading for the receiver, replaced whole, gone north-up and with the receiver', async () => {
+        const root = fs.mkdtempSync(path.join(tmp, 'view-')), f = path.join(root, 'map-view');
+        const saved = { viewFile: d.opts.viewFile, cpFile: d.opts.cpFile, guideFile: d.opts.guideFile };
+        Object.assign(d.opts, { viewFile: f, cpFile: null, guideFile: null });
+        d.opts.mapSystemctl = (file, args, opt, done) => done(null);
+        try {
+            d.viewSaid = null;
+            c.clear();
+            c.send({ cmd: 'map_view', up: 'heading', deg: 91.26 });
+            await waitUntil(() => fs.existsSync(f));
+            assert.strictEqual(fs.readFileSync(f, 'utf8'), 'up=heading deg=91.3 kmh=-\n');
+            assert.strictEqual((fs.statSync(f).mode & 0o777).toString(8), '644');
+            d.mapView({ up: 'heading', deg: null });
+            assert.strictEqual(fs.readFileSync(f, 'utf8'), 'up=heading deg=- kmh=-\n', 'no heading yet');
+            d.mapView({ up: 'heading', deg: 359.97 });
+            assert.strictEqual(fs.readFileSync(f, 'utf8'), 'up=heading deg=0.0 kmh=-\n', '360 is north');
+            d.mapView({ up: 'heading', deg: 90, kmh: 52.4 });
+            assert.strictEqual(fs.readFileSync(f, 'utf8'), 'up=heading deg=90.0 kmh=50\n', 'the speed, to 5 km/h');
+            for (const bad of [-3, 400, NaN, '60']) {
+                d.mapView({ up: 'heading', deg: 90, kmh: bad });
+                assert.strictEqual(fs.readFileSync(f, 'utf8'), 'up=heading deg=90.0 kmh=-\n', 'speed refused: ' + bad);
+            }
+            for (const bad of [-1, 361, NaN, '90', Infinity]) {
+                d.mapView({ up: 'heading', deg: bad });
+                assert.strictEqual(fs.readFileSync(f, 'utf8'), 'up=heading deg=- kmh=-\n', 'refused: ' + bad);
+            }
+            fs.unlinkSync(f);
+            d.mapView({ up: 'heading', deg: null });
+            assert.ok(fs.existsSync(f), 'written again when it went (the same line)');
+            d.mapView({ up: 'north' });
+            assert.ok(!fs.existsSync(f), 'north-up: no line');
+            d.mapView({ up: 'sideways', deg: 10 });
+            assert.ok(!fs.existsSync(f), 'anything else is north-up');
+            d.setMapEnabled(true);
+            d.mapView({ up: 'heading', deg: 12 });
+            assert.ok(fs.existsSync(f));
+            d.setMapEnabled(false);
+            assert.ok(!fs.existsSync(f), 'gone with the receiver');
+            assert.ok(!fs.existsSync(f + '.tmp'));
+        } finally {
+            Object.assign(d.opts, saved);
+            delete d.opts.mapSystemctl;
+            d.viewSaid = null;
+        }
+    });
     await t('leftover 1046 connection removed at start, others kept', async () => {
         assert.deepStrictEqual(called('disconnect').map((x) => x.a.mainConnectionID), [7]);
         assert.ok(conns.some((x) => x.mainConnectionID === 15));
