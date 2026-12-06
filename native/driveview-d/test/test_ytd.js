@@ -270,62 +270,6 @@ async function main() {
             delete d.opts.mapSystemctl;
         }
     });
-    await t('map view (0.1.12): heading-up and the heading for the receiver, replaced whole, gone north-up and with the receiver', async () => {
-        const root = fs.mkdtempSync(path.join(tmp, 'view-')), f = path.join(root, 'map-view');
-        const saved = { viewFile: d.opts.viewFile, cpFile: d.opts.cpFile, guideFile: d.opts.guideFile };
-        Object.assign(d.opts, { viewFile: f, cpFile: null, guideFile: null });
-        d.opts.mapSystemctl = (file, args, opt, done) => done(null);
-        try {
-            d.viewSaid = null;
-            c.clear();
-            c.send({ cmd: 'map_view', up: 'heading', deg: 91.26 });
-            await waitUntil(() => fs.existsSync(f));
-            assert.strictEqual(fs.readFileSync(f, 'utf8'), 'up=heading deg=91.3 kmh=-\n');
-            assert.strictEqual((fs.statSync(f).mode & 0o777).toString(8), '644');
-            d.mapView({ up: 'heading', deg: null });
-            assert.strictEqual(fs.readFileSync(f, 'utf8'), 'up=heading deg=- kmh=-\n', 'no heading yet');
-            d.mapView({ up: 'heading', deg: 359.97 });
-            assert.strictEqual(fs.readFileSync(f, 'utf8'), 'up=heading deg=0.0 kmh=-\n', '360 is north');
-            d.mapView({ up: 'heading', deg: 90, kmh: 52.4 });
-            assert.strictEqual(fs.readFileSync(f, 'utf8'), 'up=heading deg=90.0 kmh=50\n', 'the speed, to 5 km/h');
-            for (const bad of [-3, 400, NaN, '60']) {
-                d.mapView({ up: 'heading', deg: 90, kmh: bad });
-                assert.strictEqual(fs.readFileSync(f, 'utf8'), 'up=heading deg=90.0 kmh=-\n', 'speed refused: ' + bad);
-            }
-            // 0.1.13: the half's size (even) and the zoom, for the frame that fills it
-            d.mapView({ up: 'heading', deg: 90, kmh: 50, w: 961.4, h: 720, zoom: 1.8 });
-            assert.strictEqual(fs.readFileSync(f, 'utf8'), 'up=heading deg=90.0 kmh=50 w=960 h=720 zoom=1.8\n', 'the half, even, and the zoom');
-            d.mapView({ up: 'heading', deg: 90, kmh: 50, w: 788, h: 432 });
-            assert.strictEqual(fs.readFileSync(f, 'utf8'), 'up=heading deg=90.0 kmh=50 w=788 h=432\n', 'no zoom: the receiver\'s own');
-            for (const bad of [{ w: 10, h: 720 }, { w: 960, h: 5000 }, { w: '960', h: 720 }, { w: 960 }, { w: 960, h: NaN }]) {
-                d.mapView(Object.assign({ up: 'heading', deg: 90, kmh: 50, zoom: 1.8 }, bad));
-                assert.strictEqual(fs.readFileSync(f, 'utf8'), 'up=heading deg=90.0 kmh=50\n', 'size refused: ' + JSON.stringify(bad));
-            }
-            d.mapView({ up: 'heading', deg: 90, kmh: 50, w: 960, h: 720, zoom: 9 });
-            assert.strictEqual(fs.readFileSync(f, 'utf8'), 'up=heading deg=90.0 kmh=50 w=960 h=720\n', 'zoom refused');
-            for (const bad of [-1, 361, NaN, '90', Infinity]) {
-                d.mapView({ up: 'heading', deg: bad });
-                assert.strictEqual(fs.readFileSync(f, 'utf8'), 'up=heading deg=- kmh=-\n', 'refused: ' + bad);
-            }
-            fs.unlinkSync(f);
-            d.mapView({ up: 'heading', deg: null });
-            assert.ok(fs.existsSync(f), 'written again when it went (the same line)');
-            d.mapView({ up: 'north' });
-            assert.ok(!fs.existsSync(f), 'north-up: no line');
-            d.mapView({ up: 'sideways', deg: 10 });
-            assert.ok(!fs.existsSync(f), 'anything else is north-up');
-            d.setMapEnabled(true);
-            d.mapView({ up: 'heading', deg: 12 });
-            assert.ok(fs.existsSync(f));
-            d.setMapEnabled(false);
-            assert.ok(!fs.existsSync(f), 'gone with the receiver');
-            assert.ok(!fs.existsSync(f + '.tmp'));
-        } finally {
-            Object.assign(d.opts, saved);
-            delete d.opts.mapSystemctl;
-            d.viewSaid = null;
-        }
-    });
     await t('internet (0.1.13): uplink {auto, active} answered with the uplink as it is; uplink_connect asks the uplink', async () => {
         const root = fs.mkdtempSync(path.join(tmp, 'net-')), st = path.join(root, 'status.json');
         const saved = { statusFile: d.uplink.opts.statusFile, ctlSock: d.uplink.opts.ctlSock, lastFile: d.uplink.opts.lastFile };

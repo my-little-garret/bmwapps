@@ -425,42 +425,6 @@ async function appFrames() {
         assert.ok(cat[news.TITLE].indexOf('{version}') >= 0, f + ': the title keeps {version}');
       });
       console.log('ok   What\'s new: due rules, notes in every catalog'); }
-    { // (0.1.17) the heading-up map's heading (heading.js): from the car's own fixes, held standing; never a coordinate kept beyond the last
-      const H = require('../../apps/mytube/heading');
-      const at = (lat, lon, extra) => ({ currentLocation: Object.assign({ latitude: lat, longitude: lon, coordinatesValid: true }, extra || {}) });
-      const e = H.createEstimator();
-      assert.strictEqual(e.heading(), null, 'nothing yet');
-      e.feed(at(37.5, 127.0), 0, 50);
-      assert.strictEqual(e.heading(), null, 'one fix: no bearing');
-      e.feed(at(37.5, 127.0002), 1000, 50);
-      assert.ok(Math.abs(e.heading() - 90) < 1, 'east: ' + e.heading());
-      e.feed(at(37.5002, 127.0002), 2000, 50);
-      assert.ok(e.heading() < 1 || e.heading() > 359, 'then north: ' + e.heading());
-      e.feed(at(37.50025, 127.00025), 3000, 0);
-      e.feed(at(37.4999, 127.0001), 4000, 0);
-      assert.ok(e.heading() < 1 || e.heading() > 359, 'standing: held (a standing car\'s fixes wander)');
-      e.feed(at(37.5101, 127.0002), 5000, 50);
-      e.feed(at(37.5101, 127.0102), 6000, 50);
-      assert.ok(e.heading() < 1 || e.heading() > 359, 'a jump of over 200 m: no bearing across it');
-      e.feed(at(37.5101, 127.0100), 7000, 50);
-      assert.ok(Math.abs(e.heading() - 270) < 1, 'west: ' + e.heading());
-      e.feed(at(37.5101, 127.01003), 8000, 50);
-      assert.ok(Math.abs(e.heading() - 270) < 1, 'under 8 m: kept');
-      assert.strictEqual(e.unit(), 'deg');
-      const u = H.createEstimator();   // micro-degrees, as some units give them
-      u.feed(at(37500000, 127000000), 0, 40); u.feed(at(37499800, 127000000), 1000, 40);
-      assert.strictEqual(u.unit(), '1e-6');
-      assert.ok(Math.abs(u.heading() - 180) < 1, 'south in micro-degrees: ' + u.heading());
-      const own = H.createEstimator();  // the value's own heading in hundredths: learnt against the track, then used at once
-      for (let i = 0; i <= 7; i++) own.feed(at(37.5, 127 + i * 0.0002, { heading: 9000 + (i % 2) * 300 }), i * 1000, 60);
-      assert.strictEqual(own.ownUnit(), '0.01deg', 'the own field\'s unit: ' + own.ownUnit());
-      own.feed(at(37.5, 127.0016, { heading: 13500 }), 8100, 60);
-      assert.ok(Math.abs(own.heading() - 135) < 0.5, 'the own heading turns at once: ' + own.heading());
-      const bad = H.createEstimator();
-      [null, 'x', {}, at(0, 0), at(37.5, 127, { coordinatesValid: false }), { currentLocation: { latitude: 'a', longitude: 1 } }].forEach((v, i) => bad.feed(v, i, 50));
-      assert.strictEqual(bad.heading(), null, 'nothing usable: no heading, nothing thrown');
-      assert.ok(!/latitude|longitude|lat:|lon:/.test(JSON.stringify(Object.keys(e))), 'no position given out');
-      console.log('ok   (0.1.17) heading-up map: the heading from the car\'s fixes, units, the own field learnt, held standing'); }
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yt-app-'));
     const sock = path.join(dir, 'ctl.sock'), file = path.join(dir, 'stream.bin');
     const d = await fakeDaemon(sock);
@@ -482,7 +446,7 @@ async function appFrames() {
     // the controller's touchpad and touch mode (FrontCCU set), the audio manager's sinks and volume events (CommandControl)
     const car = { padH: null, sets: [], ev: {}, sinks: [{ sinkID: 1, name: 'MainSink', volume: 12, muteState: 'MS_UNMUTED' }, { sinkID: 1024, name: 'MediaSink_Front', volume: 0, muteState: 'MS_UNMUTED' }], sinkProps: [{ type: 44, value: 20 }] };
     hu.ctx.signals = {
-        watch: async (i, n, h) => { if (h && h.currentLocation) { car.posH = h.currentLocation; car.posAt = i + '/' + n; return { proxy: { i }, shutdown: () => { car.posH = null; } }; } if (h && h.statusCarSpeed2) { speedH = h.statusCarSpeed2; speedH({ speedVehicleCentreOfGravity: 0 }); } if (h && h.statusBattery2) batH = h.statusBattery2; if (h && h.statusSearchSwitch1) { rockerH = h.statusSearchSwitch1; rockerIface = i + '/' + n; } if (h && h.ZBETouchFrontSide) car.padH = h.ZBETouchFrontSide; return {}; },
+        watch: async (i, n, h) => { if (h && h.statusCarSpeed2) { speedH = h.statusCarSpeed2; speedH({ speedVehicleCentreOfGravity: 0 }); } if (h && h.statusBattery2) batH = h.statusBattery2; if (h && h.statusSearchSwitch1) { rockerH = h.statusSearchSwitch1; rockerIface = i + '/' + n; } if (h && h.ZBETouchFrontSide) car.padH = h.ZBETouchFrontSide; return {}; },
         proxy: async (i) => ({ i }),
         set: async (p, f, v) => { car.sets.push(p.i + '.' + f + '=' + v.controlTouchActiveFrontSide); },
         call: async (p, m) => (m === 'getListMainSinks' ? { listMainSinks: car.sinks, amError: 'E_OK' }
@@ -505,9 +469,6 @@ async function appFrames() {
     hu.ctx.hmiLanguage = (fn) => { if (fn) hmiLang.fns.push(fn); return hmiLang.now; };
     assert.strictEqual(typeof hu.ctx.onTouch, 'function', 'the stub has onTouch, as kit/mgu.js');
     const wp5 = wp5Spies(hu);
-    // (0.1.17) the car's catalog has the position (the build's fit, kit/signals-fit.json): the heading-up map reads it
-    const fitFile = path.join(hu.kitDir, 'signals-fit.json'), fitWas = fs.existsSync(fitFile) ? fs.readFileSync(fitFile) : null;
-    fs.writeFileSync(fitFile, JSON.stringify({ 'de.bmw.infotainment.navigation.positioning.Positioning': { instance: 'Main_Instance', fields: { currentLocation: 'rs' } } }));
     hu.start();
     await until(() => d.cmds('auth_status').length, 3000, 'app connects and asks for the account');
     await until(() => d.cmds('hello').length, 3000, 'hello on connect');
@@ -788,7 +749,8 @@ async function appFrames() {
             };
             try {
                 await shows(null, [], ['CarPlay route guidance']);
-                await shows(rg.guideText(null, 'RG carplay 13002 | dec NmeSDK>NmeVfs | cci NmeSDK>carplay'), ['CarPlay route guidance is not connected yet', 'RG carplay 13002 | dec NmeSDK>NmeVfs | cci NmeSDK>carplay']);
+                // (0.1.19) nothing connected yet: the map bare - the probe's code only in the QR log
+                await shows(rg.guideText(null, 'RG carplay 13002 | dec NmeSDK>NmeVfs | cci NmeSDK>carplay'), [], ['CarPlay route guidance', 'RG carplay']);
                 const r = kakao();
                 await shows(rg.guideText(r), ['430m', '중앙로 방면', '4.7km', '12.3km · 18 min'], ['not connected']);
                 r.g.onMessage(F.update({ timeLeft: 3900, dist: 1260 }));
@@ -828,55 +790,6 @@ async function appFrames() {
         fs.writeFileSync(mapFile, Buffer.alloc(128));
         await sleep(350); await hu.loopFn();
         assert.deepStrictEqual(frame().mapRect, [0, 0, half, pl.h]);
-        { // (0.1.17) Map direction: the car's heading (its own fixes) and speed to the service; the receiver's line says turned: a disc
-            const RP = require(path.join(hu.kitDir, 'record')).Recorder.prototype, otx = RP.text, seen = [];
-            RP.text = function (str) { seen.push(String(str)); return otx.apply(this, arguments); };
-            try {
-                assert.strictEqual(hu.ctx.settings.get('map_up'), 'heading', 'Direction of travel by default');
-                // (0.1.18) no heading yet: heading-up all the same, deg null, with the half's size and the Map scale's zoom (the
-                // receiver fills the half north-up about the car until a heading comes)
-                const W2 = Math.round(half / 2) * 2, H2 = Math.min(720, Math.round(pl.h / 2) * 2);
-                await until(() => (d.cmds('map_view').slice(-1)[0] || {}).w === W2, 2000, 'the half\'s size sent');
-                assert.deepStrictEqual(d.cmds('map_view').slice(-1)[0], { cmd: 'map_view', up: 'heading', deg: null, kmh: null, w: W2, h: H2, zoom: 1.8 }, 'no heading yet: the half filled');
-                await until(() => car.posH, 3000, 'the position subscribed while the split map shows');
-                assert.strictEqual(car.posAt, 'de.bmw.infotainment.navigation.positioning.Positioning/Main_Instance');
-                car.posH({ latitude: 37.5, longitude: 127.0, coordinatesValid: true });
-                car.posH({ latitude: 37.5, longitude: 127.0002, coordinatesValid: true });
-                await until(() => typeof (d.cmds('map_view').slice(-1)[0] || {}).deg === 'number', 2000, 'the heading sent');
-                const mv = d.cmds('map_view').slice(-1)[0];
-                assert.ok(Math.abs(mv.deg - 90) < 1 && mv.kmh === 50, 'east at 50 km/h: ' + JSON.stringify(mv));
-                assert.ok(d.cmds('map_view').every((m) => Object.keys(m).every((k) => ['cmd', 'up', 'deg', 'kmh', 'w', 'h', 'zoom'].indexOf(k) >= 0)), 'never a coordinate to the service');
-                fs.writeFileSync(mapStatus, 'state=showing packets=9 nal=9 sps=1 pps=1 idr=1 frames=8 errors=0 rejoins=0 ki=7 woc=joined wocpk=9 up=heading deg=90 pic=north told=0\n');
-                await sleep(1300); seen.length = 0; await hu.loopFn();
-                const S = Math.min(pl.h, half - 340);   // (main.js GUIDE_COL: the card keeps 340 of the half)
-                assert.deepStrictEqual(frame().mapRect, [0, (pl.h - S) / 2, S, S], 'turned: a disc at the outer edge, map-left, the card beside it');
-                assert.ok(seen.indexOf('N') >= 0, 'north marked on the rim');
-                fs.writeFileSync(mapStatus, 'state=showing packets=9 nal=9 sps=1 pps=1 idr=1 frames=8 errors=0 rejoins=0 ki=7 woc=joined wocpk=9 up=heading deg=90 pic=ahead told=4\n');
-                await sleep(1300); seen.length = 0; await hu.loopFn();
-                assert.deepStrictEqual(frame().mapRect, [0, 0, half, pl.h], 'the phone heading-up already: the whole half, as sent');
-                assert.ok(seen.indexOf('N') < 0, 'no north mark');
-                // (0.1.18, service 0.1.13) the frame is the half's size: drawn over the whole half, a compass in its corner
-                fs.writeFileSync(mapStatus, 'state=showing packets=9 nal=9 sps=1 pps=1 idr=1 frames=8 errors=0 rejoins=0 ki=7 woc=joined wocpk=9 up=heading deg=90 pic=north told=0 fill=' + W2 + 'x' + H2 + ' car=1 lbl=12\n');
-                await sleep(1300); seen.length = 0; await hu.loopFn();
-                assert.deepStrictEqual(frame().mapRect, [0, 0, half, pl.h], 'filled: the whole half');
-                assert.ok(seen.indexOf('N') >= 0, 'the compass');
-                fs.writeFileSync(mapStatus, 'state=showing packets=9 nal=9 sps=1 pps=1 idr=1 frames=8 errors=0 rejoins=0 ki=7 woc=joined wocpk=9 up=heading deg=90 pic=ahead told=4 fill=' + W2 + 'x' + H2 + ' car=0 lbl=0\n');
-                await sleep(1300); seen.length = 0; await hu.loopFn();
-                assert.deepStrictEqual(frame().mapRect, [0, 0, half, pl.h], 'the bird\'s-eye view cropped to the half');
-                assert.ok(seen.indexOf('N') < 0, 'heading-up as sent: no compass');
-                hu.ctx.settings.set('map_zoom', 'close');
-                await until(() => (d.cmds('map_view').slice(-1)[0] || {}).zoom === 2.3, 2000, 'Map scale Close-up: zoom 2.3');
-                hu.ctx.settings.set('map_zoom', 'normal');
-                hu.ctx.settings.set('map_up', 'north');
-                await until(() => (d.cmds('map_view').slice(-1)[0] || {}).up === 'north', 2000, 'As the phone sends it');
-                assert.deepStrictEqual(d.cmds('map_view').slice(-1)[0], { cmd: 'map_view', up: 'north', deg: null, kmh: null }, 'as sent: no size');
-                hu.ctx.settings.set('map_up', 'heading');
-                await until(() => (d.cmds('map_view').slice(-1)[0] || {}).up === 'heading', 2000, 'Direction of travel again');
-            } finally { RP.text = otx; try { fs.unlinkSync(mapStatus); } catch (e) { /* gone */ } }
-            await sleep(1100); await hu.loopFn();
-            console.log('ok   (0.1.17) Map direction: heading and speed sent, the disc beside the card when turned, as sent otherwise');
-            console.log('ok   (0.1.18) Map direction: the half\'s size and zoom sent, the filled frame over the whole half with a compass');
-        }
         const playTarget = () => disp.pageTargets.find(t => t.key === 'ov:play');
         assert(playTarget().x * pl.scale + pl.ox >= half, 'map-left: controls stay on the movie side');
         assert.strictEqual(d.cmds('hello').slice(-1)[0].splitMap, true);
@@ -900,8 +813,7 @@ async function appFrames() {
         hu.ctx.settings.set('screen_split', 'off');
         await sleep(300); await hu.loopFn();
         assert.strictEqual(d.cmds('hello').slice(-1)[0].splitMap, false);
-        await until(() => (d.cmds('map_view').slice(-1)[0] || {}).up === 'north', 2000, 'no split map: north-up said');
-        if (fitWas) fs.writeFileSync(fitFile, fitWas); else fs.unlinkSync(fitFile);
+        assert.strictEqual(d.cmds('map_view').length, 0, '(0.1.19) the map as the phone sends it: no map direction to the service');
         console.log('ok   Video while driving setting keeps the picture while moving');
         ['ov:rw', 'ov:play', 'ov:ff', 'ov:close'].forEach((k) => assert.ok(disp.pageTargets.some((t) => t.key === k && t.w > 120 && t.w < 300), 'podcast control ' + k + ': ' + keys()));
         assert.ok(disp.pageTargets.some((t) => t.key === 'ov:repeat'), 'podcast: Repeat in the header: ' + keys());
@@ -1948,9 +1860,7 @@ async function wp5Frames(x) {
     assert.deepStrictEqual(uiOpened, [], 'not the HMI menu');
     assert.deepStrictEqual(disp.sheet.rows()[1], { label: 'Screen split', disabled: true });
     assert.deepStrictEqual(disp.sheet.rows()[2], { label: 'Turn-by-turn card on the map', disabled: true }, '(0.1.16) the card right under Screen split, locked with it');
-    assert.strictEqual(disp.sheet.rows()[3].label, 'Map direction', '(0.1.17) Map direction right under the card');
-    assert.strictEqual(disp.sheet.rows()[3].disabled, true, '(0.1.17) locked with Screen split');
-    assert.deepStrictEqual([disp.sheet.rows()[4].label, disp.sheet.rows()[4].disabled], ['Map scale (Direction of travel)', true], '(0.1.18) Map scale under Map direction');
+    assert.ok(disp.sheet.rows().every((r) => r.label !== 'Map direction' && !/^Map scale/.test(r.label)), '(0.1.19) no Map direction or Map scale any more');
     disp.sheet.focus = 1; disp.sheet.press();
     assert.strictEqual(disp.sheet.open, null, 'a disabled split row cannot open with the controller');
     disp.sheet.focus = 0; disp.sheet.choose();

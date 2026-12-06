@@ -74,7 +74,6 @@ const { listSheet } = require('./kit/sheet');
 const QRLOG = require('./kit/qrlog');
 const { HMI } = require('./kit/display');
 const Parked = require('./kit/parked');
-const { startHeading } = require('./heading');
 const { Touchpad, TouchMode, MODE: PAD_MODE } = require('./kit/touchpad');
 const { Ctl, Model, clock, SOCKET, FEEDS, SHELF_MAX, followStoreProxy, driveLock } = require('./yt');
 const { spell } = require('./speller');
@@ -120,17 +119,6 @@ function mapWhy(state, cp) {
 // service 0.1.9+: what else on the unit sees the stream, as one line under the reason (codes, not words, in every
 // language): the cluster coding, waze-on-cluster's AVB join and packets, this receiver's packets and joins again.
 // '' for an older line.
-// service 0.1.12+: the map's direction on the same line: up=heading deg=<the disc's heading> pic=north (turned: the
-// frame is a disc, ahead up) or pic=ahead (the phone's picture is heading-up already: shown as sent). null: not turned.
-// service 0.1.13: fill=<W>x<H> on it: the frame is the half's own size (filling it), turned about the car with the labels
-// upright, or the bird's-eye view cropped to it - drawn over the whole half.
-function mapTurn(line) {
-    const m = /(?:^|\s)up=heading deg=(\d{1,3}|-) pic=(north|ahead)(?:\s|$)/.exec(String(line || ''));
-    if (!m) return null;
-    const fill = /(?:^|\s)fill=\d{2,4}x\d{2,4}(?:\s|$)/.test(String(line));
-    if (m[2] !== 'north' && !fill) return null;
-    return { deg: m[2] === 'north' && m[1] !== '-' ? Number(m[1]) % 360 : null, fill: fill, turned: m[2] === 'north' };
-}
 function mapDiag(line) {
     const f = {};
     String(line || '').split(/\s+/).forEach((kv) => { const m = /^([a-z]{1,10})=([a-z0-9?-]{1,24})$/.exec(kv); if (m) f[m[1]] = m[2]; });
@@ -142,9 +130,6 @@ function mapDiag(line) {
 // yet: the probe's code says what the car offers), hello (connected), live (a message received). g: what to draw.
 const GUIDE = process.env.MGU_YT_GUIDE || '/run/driveview-d/guide';
 const MAP_ASPECT = 1088 / 480;                            // the cluster map's picture (Maps on cluster): the bands above and below it are free
-const GUIDE_COL = 340;                                    // the turned map's disc leaves the card at least this much of the half
-// Map size (heading-up, service 0.1.13): the receiver's zoom, frame pixels per picture pixel for a 720-pixel-high half
-const MAP_ZOOM = { wide: 1.4, normal: 1.8, close: 2.3 };
 const GUIDE_STR = (v) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 160) : undefined);
 const GUIDE_NUM = (v, lo, hi) => (typeof v === 'number' && isFinite(v) && v >= lo && v <= hi ? v : undefined);
 function guideMan(m) {
@@ -1010,41 +995,6 @@ mgu.run({
         let ino = null, videoShown = false, mapIno = null, mapState = null, mapStateAt = 0, mapInfo = '', mapLogged = '', mapCp = null;
         let guide = null, guideRaw = '', guideAt = 0, guideLogged = '';   // the route guidance card's (GUIDE)
         const guideOn = () => settings.get('map_guide') !== false;
-        // the heading-up map (0.1.17, service 0.1.12): the car's heading from its own position (heading.js) and its speed,
-        // sent while the split map shows with Map direction on Direction of travel; the receiver turns the picture
-        // (unless it is heading-up already) and its line says so (mapTurn). 0.1.18 (service 0.1.13): with the half's size
-        // and the Map scale, its frame fills the half, turned about the car, the names upright; an older service: a disc
-        const mapUp = () => settings.get('map_up') !== 'north';
-        const mapZoom = () => MAP_ZOOM[settings.get('map_zoom')] || MAP_ZOOM.normal;
-        let mapOn = false, mapTurned = null, mapViewSent = '', mapViewAt = 0, mapLineAt = 0, mapConn = false;
-        // the map half's size on the screen (pixels), as pictures() lays it out: the receiver makes its frame that size
-        function mapHalf() {
-            // (the full player: drawn in screen pixels where the kit runs the screen - the frame drawn last says so)
-            const pl = ctx.display && ctx.display.place, s = (pl && pl.scale) || 1, full = !!(pl && pl.full && mode === 'player' && last && last.own);
-            const total = full ? pl.w : BOX.w, half = Math.floor(total / 2), side = splitLayout();
-            const w = side === 'map-left' ? half : total - half, h = full ? pl.h : BOX.h;
-            const k = full ? 1 : s;
-            return { w: Math.round(w * k / 2) * 2, h: Math.min(720, Math.round(h * k / 2) * 2) };
-        }
-        const heading = startHeading(ctx, log, { wanted: () => mapOn && mapUp(), kmh: () => parked.speed() });
-        function sendMapView() {
-            if (model.connected !== mapConn) { mapConn = model.connected; mapViewSent = ''; }   // a new connection: said again
-            if (!model.connected || model.noMapView || Date.now() - mapViewAt < 500) return;
-            mapViewAt = Date.now();
-            // Direction of travel: the half's size with it, so the receiver's frame fills the half (0.1.18). No heading yet
-            // (not driven since, or no position in this car): deg null - the receiver fills the half north-up about the car,
-            // and turns it once a heading comes
-            const h = mapOn && mapUp() ? heading.heading() : null, up = mapOn && mapUp() ? 'heading' : 'north', deg = typeof h === 'number' ? h : null;
-            const kmh = deg !== null ? parked.speed() : null;
-            const half = up === 'heading' ? mapHalf() : null, zoom = up === 'heading' ? mapZoom() : null;
-            const key = up + ' ' + (typeof deg === 'number' ? Math.round(deg * 10) : '-') + ' ' + (typeof kmh === 'number' ? Math.round(kmh / 5) : '-') +
-                (half ? ' ' + half.w + 'x' + half.h + ' ' + zoom : '');
-            if (key === mapViewSent) return;
-            if (mapViewSent.split(' ')[0] !== up) log.info('central display map: direction ' + (up === 'heading' ? 'of travel' : 'as sent') + ' (' + JSON.stringify(heading.status().state) + ')');
-            mapViewSent = key;
-            model.send(Object.assign({ cmd: 'map_view', up: up, deg: typeof deg === 'number' ? deg : null, kmh: typeof kmh === 'number' ? kmh : null },
-                half ? { w: half.w, h: half.h, zoom: zoom } : {}));
-        }
         const gpu = () => (ctx.display && ctx.display.gpu && ctx.display.gpu.native ? ctx.display.gpu : null);
         function sync() {
             const shown = ui.isVisible('VIEW') && (!ui.hasFocus || ui.hasFocus('VIEW'));
@@ -1069,18 +1019,6 @@ mgu.run({
                     if (st.isFile() && st.size > 64) nextMap = st.ino;
                 } catch (e) { /* the phone has not sent a map yet */ }
             }
-            mapOn = !!(g && shown && mode === 'player' && splitLayout());
-            sendMapView();
-            // the map showing: whether the receiver turns it (its line, once a second)
-            if (mapOn && nextMap !== null && Date.now() - mapLineAt >= 1000) {
-                mapLineAt = Date.now();
-                let t = null;
-                try { t = mapTurn(fs.readFileSync(MAP_STATUS, 'utf8').slice(0, 400)); } catch (e) { t = null; }
-                const said = (x) => (!x ? 'as the phone sends it' : (x.turned ? 'turned, ahead up' : 'heading-up as sent') + (x.fill ? ', filling the half' : ''));
-                if (said(t) !== said(mapTurned)) log.info('central display map: ' + said(t));
-                if (said(t) !== said(mapTurned) || (t && mapTurned && t.deg !== mapTurned.deg)) dirty = true;
-                mapTurned = t;
-            } else if (!mapOn || nextMap === null) { if (mapTurned) dirty = true; mapTurned = null; }
             // no map yet: what the receiver sees, read once a second, for the half's message
             if (g && shown && mode === 'player' && splitLayout() && nextMap === null && Date.now() - mapStateAt >= 1000) {
                 mapStateAt = Date.now();
@@ -1870,20 +1808,11 @@ mgu.run({
             if (!guide) return;
             const g = guide.g;
             const mw = Math.min(w, h * MAP_ASPECT), mh = mw / MAP_ASPECT, band = (h - mh) / 2;
-            // (a narrow column beside the turned map: no taller than its width allows the turn, the distance and the road)
-            const bh = Math.min(Math.max(h * 0.15, Math.min(h * 0.2, band - 14)), (w - padL - 16) / 2.6), k = bh / 132;
+            const bh = Math.max(h * 0.15, Math.min(h * 0.2, band - 14)), k = bh / 132;
             const x0 = x + padL, cw = Math.min(w - padL - 16, 640 * k), y0 = y + Math.max(8, (band - bh) / 2);
             const LITW = { literal: true, font: 'bold' };
-            if (!g) {
-                // nothing connected yet (stage 1: the probe looks at the car): one quiet line and the probe's code
-                if (guide.tap !== 'none') return;
-                const s = 22 * k, t1 = translate('CarPlay route guidance is not connected yet');
-                const tw = Math.min(w - padL - 16, Math.max(cv.textWidth(t1, s, LIT), guide.probe ? cv.textWidth(guide.probe, s * 0.7, LIT) : 0) + 40 * k);
-                cv.roundRect(x0, y0, tw, guide.probe ? 64 * k : 44 * k, 14 * k, '#000000b3');
-                cv.text(fit(cv, t1, s, tw - 40 * k, LIT), x0 + 20 * k, y0 + 30 * k, s, '#c9d3e6', LIT);
-                if (guide.probe) cv.text(fit(cv, guide.probe, s * 0.7, tw - 40 * k, LIT), x0 + 20 * k, y0 + 54 * k, s * 0.7, '#8a94a8', LIT);
-                return;
-            }
+            // nothing connected yet (stage 1: the probe's code goes to the QR log only): the map as the phone sends it, bare
+            if (!g) return;
             const BLUE = '#1d4fb8', NAVY = '#163a86';
             cv.roundRect(x0, y0, cw, bh, 24 * k, BLUE);
             const tx = x0 + bh * 1.02, tw = cw - bh * 1.02 - 24 * k;
@@ -1916,17 +1845,10 @@ mgu.run({
                 const tt = mins === null ? '' : mins < 60 ? message('{n} min', { n: mins }) : message('{h} h {m} min', { h: Math.floor(mins / 60), m: mins % 60 });
                 const s = [g.left !== undefined ? guideDist(g.left) : '', tt].filter(Boolean).join(' · ');
                 const sw = cv.textWidth(s, 30 * q, LITW) + 40 * q;
-                if (rx - sw >= lx) {
-                    rx -= sw;
-                    cv.roundRect(rx, ry + rh * 0.18, sw, rh * 0.64, rh * 0.32, '#000000b3');
-                    cv.text(s, rx + 20 * q, ry + rh / 2 + 11 * q, 30 * q, '#ffffff', LITW);
-                    rx -= 16 * q;
-                } else {
-                    // no room beside the next turn (the column beside a turned map): the line above the row
-                    const py = ry - rh * 0.64 - 10 * q;
-                    cv.roundRect(rx - sw, py, sw, rh * 0.64, rh * 0.32, '#000000b3');
-                    cv.text(s, rx - sw + 20 * q, py + rh * 0.32 + 11 * q, 30 * q, '#ffffff', LITW);
-                }
+                rx -= sw;
+                cv.roundRect(rx, ry + rh * 0.18, sw, rh * 0.64, rh * 0.32, '#000000b3');
+                cv.text(s, rx + 20 * q, ry + rh / 2 + 11 * q, 30 * q, '#ffffff', LITW);
+                rx -= 16 * q;
             }
             if (g.st === 1 && g.lanes) {
                 const n = g.lanes.length, lw = Math.min(56 * q, (rx - lx) / Math.max(1, n));
@@ -1971,18 +1893,6 @@ mgu.run({
             }
             return true;
         }
-        // a compass of radius r at (cx, cy) for a map turned so that heading deg is up: the red needle points north, an N
-        // at its tip (upright)
-        function compass(cv, cx, cy, r, deg) {
-            const a = -deg * Math.PI / 180, nx = Math.sin(a), ny = -Math.cos(a), px = -ny, py = nx, L = r * 0.72, wd = r * 0.2;
-            cv.circle(cx, cy, r, '#000000a6');
-            cv.arc(cx, cy, r - 2, r, 0, 360, '#ffffff59');
-            cv.quad([[cx + nx * L, cy + ny * L], [cx + px * wd, cy + py * wd], [cx, cy], [cx - px * wd, cy - py * wd]], '#ff4d4d');
-            cv.quad([[cx - nx * L, cy - ny * L], [cx + px * wd, cy + py * wd], [cx, cy], [cx - px * wd, cy - py * wd]], '#e6e6e6');
-            cv.circle(cx, cy, r * 0.09, '#1a1a1a');
-            const tx = cx + nx * (r * 0.42) - px * (r * 0.42), ty = cy + ny * (r * 0.42) - py * (r * 0.42);
-            cv.text('N', tx, ty + r * 0.15, r * 0.42, '#ffffff', { literal: true, font: 'bold', align: 'center' });
-        }
         function pictures(cv, movie, y, h, allowMovie, sidePanel) {
             const movieW = movie.w - (sidePanel || 0);
             if (!movie.mapW) {
@@ -1991,33 +1901,14 @@ mgu.run({
             }
             const mapX = movie.mapX, mapW = movie.mapW;
             cv.fillRect(mapX, y, mapW, h, C.bg);
-            let gx = mapX, gw = mapW;   // where the card goes: the half, or beside the disc
-            const S = Math.min(h, mapW - GUIDE_COL);
-            if (mapIno !== null && mapTurned && mapTurned.fill) {
-                // the receiver's frame is the half's own size (service 0.1.13): the whole half, the card over it; a compass
-                // in the corner away from the card where north is (north-up until the heading comes: deg null)
-                cv.video(MAP_ID, mapX, y, mapW, h, 0);
-                if (mapTurned.turned) compass(cv, mapX + mapW - Math.min(58, h * 0.1), y + Math.min(58, h * 0.1), Math.min(38, h * 0.066), mapTurned.deg || 0);
-            } else if (mapIno !== null && mapTurned && S >= h * 0.7) {
-                // turned: the disc (a square frame, the half's background around it) at the half's outer edge, the card
-                // in the room left between it and the movie (GUIDE_COL at least); a small N on its rim where north is
-                const left = mapX < movie.x, dx = left ? mapX : mapX + mapW - S, dy = y + (h - S) / 2;
-                cv.video(MAP_ID, dx, dy, S, S, 0);
-                gx = left ? mapX + S : mapX;
-                gw = mapW - S;
-                if (typeof mapTurned.deg === 'number') {
-                    const a = -mapTurned.deg * Math.PI / 180, r = S / 2 - 16, nx = dx + S / 2 + Math.sin(a) * r, ny = dy + S / 2 - Math.cos(a) * r;
-                    cv.circle(nx, ny, 13, '#000000b3');
-                    cv.text('N', nx, ny + 7, 19, '#ff6b6b', { literal: true, font: 'bold', align: 'center' });
-                }
-            } else if (mapIno !== null) cv.video(MAP_ID, mapX, y, mapW, h, 0);
+            if (mapIno !== null) cv.video(MAP_ID, mapX, y, mapW, h, 0);
             else {
                 const why = mapWhy(mapState, mapCp), size = Math.min(24, mapW / 16);
                 cv.text(fit(cv, translate(why[0]), size, mapW - 32, {literal: true}), mapX + mapW / 2, y + h / 2 - (why[1] ? size * 0.7 : 0), size, C.dim, {literal: true, align: 'center'});
                 if (why[1]) cv.text(fit(cv, translate(why[1]), size * 0.75, mapW - 32, {literal: true}), mapX + mapW / 2, y + h / 2 + size * 0.9, size * 0.75, C.dim, {literal: true, align: 'center'});
                 if (mapInfo) cv.text(fit(cv, mapInfo, size * 0.65, mapW - 32, {literal: true}), mapX + mapW / 2, y + h / 2 + size * (why[1] ? 2.2 : 1.3), size * 0.65, C.dim, {literal: true, align: 'center'});
             }
-            if (guideOn()) drawGuide(cv, gx, y, gw, h, gx === 0 ? 92 : 16);   // (the full player's map on the left: right of the home button)
+            if (guideOn()) drawGuide(cv, mapX, y, mapW, h, mapX === 0 ? 92 : 16);   // (the full player's map on the left: right of the home button)
             if (allowMovie) cv.video(VID, movie.x, y, movieW, h, 0);
             cv.fillRect(Math.max(mapX, movie.x) - 1, y, 2, h, C.edge);
         }

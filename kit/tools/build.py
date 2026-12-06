@@ -352,71 +352,6 @@ def manifest_for(spec):
     return {'proxies': proxies, 'services': PLATFORM_SERVICES}
 
 
-def fit_signals(spec, manifest, catalog_path=None):
-    """app.json "signalsFit": {iface: {"fields": [name, ...], "instances": ["1", "Main_Instance"]}} - signals an app reads
-    only where the car has them. Declaring a field with an access the car's catalog lacks (r: a getter, s: a notifier) or
-    an instance it has not got gets the whole app refused by the head unit's installer (mgu-deploy checkSomeip, as
-    MainApp's AclGenerator), so these are added to the manifest from the car's own catalog: the first instance listed
-    that it names (with a non-zero id), each field with the accesses it has, an interface or field it lacks left out.
-    The Store builds the app on the head unit, beside the catalog; elsewhere (no catalog) nothing is added and the app
-    goes without. Returns {iface: {instance, fields: {name: flags}}} for kit/signals-fit.json, which the app reads."""
-    want = spec.get('signalsFit') or {}
-    if not want:
-        return {}
-    path = catalog_path or os.environ.get('MGU_SOMEIP_CATALOG', '/etc/oap/someip/someip-interfaces.json')
-    try:
-        with open(path, encoding='utf-8') as f:
-            cat = json.load(f)
-        defs, ids = cat['interfaces'], cat['instanceIDs']
-        assert isinstance(defs, dict) and isinstance(ids, dict)
-    except Exception as e:  # noqa: BLE001 - any unreadable catalog: built without them
-        print('  fitted signals: no catalog (%s): built without %s' % (type(e).__name__, ', '.join(sorted(want))))
-        return {}
-
-    def fields_of(iface, depth=0):
-        d = defs.get(iface)
-        if not isinstance(d, dict):
-            return None
-        base = fields_of(d['extends'], depth + 1) if d.get('extends') and depth < 20 else {}
-        if base is None:
-            return None
-        part, own = d.get('fields') or {}, {}
-        if isinstance(part, list):
-            own = {e['name']: e for e in part if isinstance(e, dict) and e.get('name')}
-        elif isinstance(part, dict):
-            own = {k: (v if isinstance(v, dict) else {}) for k, v in part.items()}
-        return dict(base, **own)
-
-    report = {}
-    for iface, w in want.items():
-        if iface in manifest['proxies']:
-            print('  fitted signals: %s declared by the app already, left alone' % iface)
-            continue
-        have, inst = fields_of(iface), ids.get(iface)
-        if have is None or not isinstance(inst, dict):
-            print('  fitted signals: %s not on this unit: built without it' % iface)
-            continue
-        names = [n for n in w.get('instances', ['1', 'Main_Instance']) if inst.get(n)]
-        if not names:
-            print('  fitted signals: %s has none of the instances %s here: built without it' % (iface, w.get('instances')))
-            continue
-        flags = {}
-        for name in w.get('fields', []):
-            f = have.get(name)
-            # as the installer checks it (and akakingj's kit fit_to_unit): r needs a getter, s a notifier
-            fl = ('r' if isinstance(f, dict) and f.get('getter') not in (None, False, '') else '') + \
-                 ('s' if isinstance(f, dict) and f.get('notifier') not in (None, False, '') else '')
-            if fl:
-                flags[name] = fl
-        if not flags:
-            print('  fitted signals: %s has none of %s readable here: built without it' % (iface, w.get('fields')))
-            continue
-        manifest['proxies'][iface] = {'instances': names[0], 'attributes': flags}
-        report[iface] = {'instance': names[0], 'fields': flags}
-        print('  fitted signals: %s (%s) %s' % (iface, names[0], ', '.join('%s %s' % kv for kv in sorted(flags.items()))))
-    return report
-
-
 def make_icon(spec, out):
     src = os.path.join(app_dir(spec['id']), 'icon.png')
     if os.path.exists(src):
@@ -490,7 +425,6 @@ def build(app_id, language='en', preview_only=False):
             shutil.copy(os.path.join(ROOT, name), os.path.join(src, out))
 
     manifest = manifest_for(json.loads(json.dumps(spec)))
-    fitted = fit_signals(spec, manifest)
     xml, uidesc, strings, state_ids = build_ui(spec, language)
     unicode_resources(uidesc, strings, language)
     for lang, tbl in spec.get('strings', {}).items():
@@ -584,8 +518,6 @@ def build(app_id, language='en', preview_only=False):
             body = file.read()
         with open(entry, 'wb') as file:
             file.write(comment.encode('utf-8') + body)
-    if spec.get('signalsFit'):   # what fit_signals found in this car's catalog (heading.js reads it); {} where none
-        json.dump(fitted, open(os.path.join(src, 'javascript', 'kit', 'signals-fit.json'), 'w', encoding='utf-8', newline='\n'), indent=1)
     rt_spec = {k: spec.get(k) for k in ('id', 'title', 'version', 'screens', 'popups', 'settings', 'config', 'startWidget')}
     rt_spec['stateIds'] = state_ids
     json.dump(rt_spec, open(os.path.join(src, 'javascript', 'kit', 'app-spec.json'), 'w', encoding='utf-8', newline='\n'), indent=1)

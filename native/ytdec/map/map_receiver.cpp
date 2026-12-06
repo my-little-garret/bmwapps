@@ -14,43 +14,13 @@
 // the cluster coding (KI_KOMBI_VARIANT; 9 and 10 stream the cluster map as stock, 7 only with the
 // Maps on cluster patch) and waze-on-cluster's own AVB join and packet count (its probe.txt), so a
 // phone that sends nothing and a stream only this receiver misses can be told apart on the screen.
-//
-// Heading-up (0.1.12): the phone draws its cluster map north-up while it guides. When driveview-d's
-// map-view file says up=heading (the app's setting, the car's heading from its own position), the
-// picture's centre disc is turned so that what lies ahead is up (turn.h) and written as a square
-// frame; a new heading is eased in over about half a second, the last picture turned again when no
-// new one comes. The picture is decoded at the stream's 1088x480 (no downscale) so the disc keeps
-// its detail; north-up writes that whole picture, as before.
-//
-// Kakao Navi draws a heading-up bird's-eye view when it does not guide; turning that would turn it
-// twice. So the receiver also looks at which way the picture moves (motion.h) while the car drives
-// straight on a heading away from north, a second at a time: flowing down the screen it is
-// heading-up already and is written whole, as the phone sends it; flowing against the heading, or
-// standing (the whole route), it is north-up and turned. North-up is assumed until three seconds
-// say otherwise, and again whenever the stream starts over.
-//
-// Filling the half, labels upright (0.1.13): with the app's half in the map-view line (w=, h=: its size on the
-// screen), the turned frame is that size, so the renderer's fit fills the half. It is turned about the car's
-// mark (marker.h), the car low on the frame so that what lies ahead fills it, else about the middle; magnified
-// by the line's zoom (for a 720-pixel-high half, more when that leaves much of the frame where the picture
-// does not reach: up to 1.4 times, eased over seconds). The labels are lifted off the picture first and drawn
-// again upright where they turn to (labels.h, view.h). That work is done on at most three pictures a second
-// (none while the picture stays the same);
-// the turn between them is eased on what it made. The bird's-eye view (heading-up already) fills the frame
-// too, cropped at its sides. Without w= and h= (an older app): the disc, as before.
 #include "avb_source.h"
 #include "rtp_h264.h"
 #include "decoder_msdk.h"
 #include "mgvf.h"
-#include "turn.h"
-#include "motion.h"
-#include "labels.h"
-#include "marker.h"
-#include "view.h"
 
 #include <algorithm>
 #include <chrono>
-#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cerrno>
@@ -63,7 +33,6 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
-#include <vector>
 
 namespace {
 // The paths are the unit's; the host test (test/map_receiver_test.sh) builds with its own.
@@ -85,15 +54,7 @@ constexpr char output[] = MAP_OUTPUT;
 constexpr char status_dir[] = MAP_STATUS_DIR;
 constexpr char status_file[] = MAP_STATUS_DIR "/map-status";
 constexpr char status_tmp[] = MAP_STATUS_DIR "/.map-status.tmp";
-// driveview-d's line for this receiver: "up=heading deg=<0-360|-> kmh=<n|->[ w=<W> h=<H> zoom=<z>]" or "up=north"
-// (ytd.js mapView)
-constexpr char view_file[] = MAP_STATUS_DIR "/map-view";
-// the cluster stream's own size (Maps on cluster), decoded without scaling
-constexpr unsigned width = 1088, height = 480;
-// heading-up: the centre disc as a square frame, as tall as the picture
-constexpr unsigned disc_size = height;
-// the split screen's background (MyTube's #100d1b) in BT.709 limited range, around the disc
-constexpr mapturn::Yuv disc_bg = {29, 134, 129};
+constexpr unsigned width = 816, height = 360;
 // Joined and nothing received: join again after this, doubling up to kRejoinMax (the host test's shorter).
 #ifndef MAP_REJOIN_S
 #define MAP_REJOIN_S 20
@@ -186,57 +147,6 @@ std::string woc_state(uint64_t *packets)
     if (p.compare(0, 13, "avb: disabled") == 0) return "avboff";
     return "other";
 }
-
-// The map-view line: heading-up or not and the heading (NAN: not known yet). Only from driveview-d's
-// own root-owned file, as publish() writes beside it; anything else is north-up.
-struct View {
-    bool heading = false;
-    double deg = NAN;
-    double kmh = NAN;   // the car's speed (the picture's way up is told only above kJudgeKmh)
-    int W = 0, H = 0;   // the half on the screen (0: an older app, the disc)
-    double zoom = 1.8;  // frame pixels per picture pixel for a 720-pixel-high half
-    bool fill() const { return W > 0 && H > 0; }
-};
-// the half's size taken, even, within these
-constexpr int kMinSide = 64, kMaxW = 1920, kMaxH = 720;
-// the way up told from a second's motion only at this speed or more, the heading steady within kSteadyDeg
-constexpr double kJudgeKmh = 20, kSteadyDeg = 8;
-View read_view()
-{
-    View v;
-    struct stat st;
-    if (lstat(view_file, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid() || st.st_size > 200) return v;
-    const std::string s = slurp(view_file, 200);
-    if (s.compare(0, 10, "up=heading") != 0) return v;
-    v.heading = true;
-    const size_t d = s.find(" deg=");
-    if (d != std::string::npos) {
-        char *end = nullptr;
-        const double x = std::strtod(s.c_str() + d + 5, &end);
-        if (end != s.c_str() + d + 5 && std::isfinite(x) && x >= 0 && x <= 360) v.deg = x;
-    }
-    const size_t k = s.find(" kmh=");
-    if (k != std::string::npos) {
-        char *end = nullptr;
-        const double x = std::strtod(s.c_str() + k + 5, &end);
-        if (end != s.c_str() + k + 5 && std::isfinite(x) && x >= 0 && x < 400) v.kmh = x;
-    }
-    const auto num = [&](const char *key, double lo, double hi) -> double {
-        const size_t at = s.find(key);
-        if (at == std::string::npos) return NAN;
-        const char *b = s.c_str() + at + std::strlen(key);
-        char *end = nullptr;
-        const double x = std::strtod(b, &end);
-        return end != b && std::isfinite(x) && x >= lo && x <= hi ? x : NAN;
-    };
-    const double W = num(" w=", kMinSide, kMaxW), H = num(" h=", kMinSide, kMaxH), z = num(" zoom=", 1.0, 3.0);
-    if (!std::isnan(W) && !std::isnan(H)) {
-        v.W = (int)W & ~1;
-        v.H = (int)H & ~1;
-    }
-    if (!std::isnan(z)) v.zoom = z;
-    return v;
-}
 }
 
 int main()
@@ -283,201 +193,18 @@ int main()
     uint64_t wocPackets = 0;
     auto nextProbe = Clock::now();
     const char *failure = "poll-failed";
-    // the last picture (NV12, dense), turned again while a new heading eases in
-    std::vector<uint8_t> last((size_t)width * height * 3 / 2);
-    bool haveLast = false;
-    View view;
-    double shown = 0;                 // the heading the frame on screen is turned by
-    // which way up the phone draws it (motion.h): thumbs of the last picture a second ago and now
-    mapmotion::Orient orient;
-    mapmotion::Thumb prevT, prevQ, curT, curQ;
-    bool havePrev = false;
-    double prevDeg = NAN;
-    auto prevAt = Clock::now();
-    uint64_t judged = 0;              // seconds of motion told (the status line's, with the verdict)
-    // turned: heading-up wanted and the phone's picture north-up
-    const auto turned = [&]() { return view.heading && orient.north(); };
-    // filling the half (the app said its size): turned, or the bird's-eye view cropped to it
-    const auto filled = [&]() { return view.heading && view.fill(); };
-    auto nextView = Clock::now(), lastTurn = Clock::now(), lastStep = Clock::now();
-    // the picture made ready for the filled, turned frame (labels.h): as sent and with its labels erased, the
-    // labels, the car's mark; at most every kPrep, and only when the picture changed (a sample of its luma)
-    constexpr auto kPrep = std::chrono::milliseconds(300);
-    uint64_t preparedSum = 0;
-    const auto checksum = [&]() {
-        uint64_t h = 1469598103934665603ull;
-        for (size_t i = 0; i < (size_t)width * height; i += 61) h = (h ^ last[i]) * 1099511628211ull;
-        return h;
-    };
-    std::vector<uint8_t> porig(last.size()), pbg(last.size());
-    maplabel::Scene scene;
-    maplabel::Work work;
-    mapmarker::Track mark;
-    bool prepared = false;
-    auto lastPrep = Clock::now() - std::chrono::seconds(1);
-    const auto seconds = [](Clock::time_point t) { return std::chrono::duration<double>(t.time_since_epoch()).count(); };
-    const auto prepare = [&](Clock::time_point now) {
-        std::memcpy(porig.data(), last.data(), last.size());
-        const uint8_t *y = porig.data(), *uv = y + (size_t)width * height;
-        double mx = 0, my = 0, mr = 0;
-        const bool seen = mapmarker::find(y, uv, width, width, height, &mx, &my, &mr);
-        mark.see(seen, mx, my, seconds(now));
-        const double avoid[3] = {mx, my, mr};
-        maplabel::find(y, uv, width, width, height, scene, work, seen ? avoid : nullptr);
-        std::memcpy(pbg.data(), porig.data(), porig.size());
-        maplabel::erase(pbg.data(), pbg.data() + (size_t)width * height, width, width, height, scene, work);
-        prepared = true;
-        lastPrep = now;
-    };
-    // the turned frame's pose, eased towards its target: the car's mark low on the frame, else the middle
-    struct { double cx, cy, ay, zoom; bool set; } pose = {0, 0, 0, 0, false};
-    size_t placed = 0;
-    std::vector<mapview::Rect> rects;
-    const auto target = [&](Clock::time_point now, double deg) {
-        mapview::Pose p;
-        const bool car = mark.have(seconds(now));
-        p.deg = deg;
-        p.cx = car ? mark.x() : width / 2.0;
-        p.cy = car ? mark.y() : height / 2.0;
-        p.ax = view.W / 2.0;
-        p.ay = view.H * (car ? 0.64 : 0.5);
-        const double lo = view.zoom * view.H / 720.0;
-        p.zoom = mapview::fit_zoom(p, width, height, view.W, view.H, lo, lo * 1.4, 0.88);
-        return p;
-    };
-    // eases the pose a step of dt seconds; true when it moved enough to be drawn again
-    const auto ease = [&](Clock::time_point now, double dt) {
-        const mapview::Pose t = target(now, shown);
-        if (!pose.set) { pose = {t.cx, t.cy, t.ay, t.zoom, true}; return true; }
-        const double k = std::min(1.0, dt / 0.5), kz = std::min(1.0, dt / 1.5);
-        const double cx = pose.cx + (t.cx - pose.cx) * k, cy = pose.cy + (t.cy - pose.cy) * k;
-        const double ay = pose.ay + (t.ay - pose.ay) * k, zoom = pose.zoom + (t.zoom - pose.zoom) * kz;
-        const bool moved = std::fabs(cx - pose.cx) * zoom > 0.3 || std::fabs(cy - pose.cy) * zoom > 0.3 ||
-                           std::fabs(ay - pose.ay) > 0.3 || std::fabs(zoom - pose.zoom) * view.H > 0.3;
-        pose = {cx, cy, ay, zoom, true};
-        return moved;
-    };
-    // the frame file from the last picture: north-up the whole picture; heading-up the turned frame (filling the
-    // half, labels upright) or, from an older app, the turned disc; the bird's-eye view cropped to the half
-    const auto render = [&]() {
-        const bool fill = filled();
-        const uint32_t w = fill ? (uint32_t)view.W : turned() ? disc_size : width;
-        const uint32_t h = fill ? (uint32_t)view.H : turned() ? disc_size : height;
-        if (!ready) {
-            if (!frames.open(output, w, h, 3, &err, &warning)) { failure = "output-failed"; failed = true; return; }
-        } else if ((frames.w() != w || frames.h() != h) && !frames.resize(w, h, &err)) {
+    const auto picture = [&](const woc::VideoFrame &f) {
+        if (!f.y || !f.uv || f.w != width || f.h != height) return;
+        if (!ready && !frames.open(output, width, height, 3, &err, &warning)) {
             failure = "output-failed";
             failed = true;
             return;
         }
-        const uint8_t *y = last.data(), *uv = y + (size_t)width * height;
-        if (fill && turned()) {
-            if (!prepared) prepare(Clock::now());
-            if (!pose.set) ease(Clock::now(), 0);
-            mapview::Pose p;
-            p.deg = shown;
-            p.cx = pose.cx;
-            p.cy = pose.cy;
-            p.ax = view.W / 2.0;
-            p.ay = pose.ay;
-            p.zoom = pose.zoom;
-            p.lzoom = std::max(0.75, std::min(1.6, pose.zoom * 0.7));
-            mapview::render(pbg.data(), porig.data(), width, width, height, scene, p, view.W, view.H, frames.begin(), &rects);
-            placed = rects.size();
-        } else if (fill) {
-            // heading-up already: the picture cropped to the half's shape, as large as it fills it
-            maplabel::Scene none;
-            mapview::Pose p;
-            p.cx = width / 2.0;
-            p.cy = height / 2.0;
-            p.ax = view.W / 2.0;
-            p.ay = view.H / 2.0;
-            p.zoom = p.lzoom = std::max((double)view.W / width, (double)view.H / height);
-            mapview::render(y, y, width, width, height, none, p, view.W, view.H, frames.begin());
-        } else if (turned()) mapturn::disc(y, uv, width, width, height, shown, disc_size, frames.begin(), disc_bg);
-        else ytdec::nv12_to_i420(y, uv, width, width, height, frames.begin());
+        ytdec::nv12_to_i420(f.y, f.uv, f.pitch, width, height, frames.begin());
         frames.commit();
-        ready = true;
-        lastTurn = Clock::now();
-    };
-    const auto picture = [&](const woc::VideoFrame &f) {
-        if (!f.y || !f.uv || f.w != width || f.h != height) return;
-        uint8_t *y = last.data(), *uv = y + (size_t)width * height;
-        for (unsigned r = 0; r < height; r++) std::memcpy(y + (size_t)r * width, f.y + (size_t)r * f.pitch, width);
-        for (unsigned r = 0; r < height / 2; r++) std::memcpy(uv + (size_t)r * width, f.uv + (size_t)r * f.pitch, width);
-        haveLast = true;
-        // a second on: how the picture moved since, told only driving straight, fast enough, off north
-        const auto now = Clock::now();
-        if (view.heading && now - prevAt >= std::chrono::seconds(1)) {
-            mapmotion::thumb(y, width, width, height, curT);
-            mapmotion::half(curT, curQ);
-            const bool steady = havePrev && now - prevAt <= std::chrono::milliseconds(1600) && std::isfinite(view.deg) &&
-                                std::isfinite(prevDeg) && std::fabs(mapturn::delta(prevDeg, view.deg)) < kSteadyDeg &&
-                                std::isfinite(view.kmh) && view.kmh >= kJudgeKmh;
-            if (steady) {
-                const int v = mapmotion::judge(mapmotion::match(prevT, curT, prevQ, curQ), view.deg);
-                if (v) judged++;
-                const bool was = orient.north();
-                orient.vote(v);
-                if (orient.north() != was) {
-                    std::fprintf(stderr, "mytube-map: the phone's map is %s\n", orient.north() ? "north-up: turned" : "heading-up: shown as sent");
-                    if (orient.north()) shown = view.deg;   // the disc comes back at the heading
-                }
-            }
-            std::swap(prevT, curT);
-            std::swap(prevQ, curQ);
-            havePrev = true;
-            prevAt = now;
-            prevDeg = view.deg;
-        }
-        // turned and filling the half: drawn again only once a changed picture is made ready anew (steer() eases
-        // between)
-        if (filled() && turned()) {
-            if (!prepared || (now - lastPrep >= kPrep && checksum() != preparedSum)) {
-                preparedSum = checksum();
-                prepare(now);
-                ease(now, std::chrono::duration<double>(now - lastStep).count());
-                render();
-            }
-        } else render();
-        if (failed) return;
         ++frameCount;
+        ready = true;
         lastFrame = Clock::now();
-    };
-    // the view file, 4 times a second; a new heading eased in at up to 30 frames a second
-    const auto steer = [&](Clock::time_point now) {
-        if (now >= nextView) {
-            const View v = read_view();
-            const bool modeChanged = v.heading != view.heading;
-            const bool sized = v.W != view.W || v.H != view.H || v.zoom != view.zoom;
-            if (modeChanged) havePrev = false;   // the motion told afresh
-            // a fresh disc, or the first heading known, starts at the heading (no swing in from north)
-            const bool snap = v.heading && !std::isnan(v.deg) && (modeChanged || std::isnan(view.deg));
-            if (snap) shown = v.deg;
-            else if (modeChanged && v.heading) shown = 0;
-            view = v;
-            if (modeChanged || sized) pose.set = false;   // a new frame: its pose taken at once
-            nextView = now + std::chrono::milliseconds(250);
-            if ((modeChanged || snap || sized) && haveLast && ready) render();
-        }
-        if (!turned() || !haveLast || !ready) { lastStep = now; return false; }
-        const bool fill = filled();
-        // filled: drawn at most 20 times a second (its frame costs more), the disc 30
-        const auto step = std::chrono::milliseconds(fill ? 50 : 33);
-        const double want = std::isnan(view.deg) ? shown : view.deg, d = mapturn::delta(shown, want);
-        if (std::fabs(d) < 0.2 && !fill) { lastStep = now; return false; }
-        if (now - lastStep < step) return true;
-        // eased by the time since the last step, whatever drew the frames in between (new pictures do)
-        const double dt = std::min(0.2, std::chrono::duration<double>(now - lastStep).count());
-        lastStep = now;
-        const bool turning = std::fabs(d) >= 0.2;
-        if (turning) {
-            shown += std::fabs(d) < 1 ? d : d * std::min(1.0, dt / 0.15);
-            shown = std::fmod(shown + 360.0, 360.0);
-        }
-        const bool moved = fill && ease(now, dt);
-        if ((turning || moved) && now - lastTurn >= step - std::chrono::milliseconds(3)) render();
-        return turning || moved;
     };
     // Bound a malformed or incomplete access unit, including repeated parameter sets.
     std::vector<uint8_t> au;
@@ -513,9 +240,8 @@ int main()
     };
     pollfd fd = {queue[0], POLLIN, 0};
     uint8_t packet[65536];
-    bool turning = false;
     while (!stopping && !failed) {
-        int r = poll(&fd, 1, rtp.has_open_vcl_au() ? 15 : turning ? 33 : 250);
+        int r = poll(&fd, 1, rtp.has_open_vcl_au() ? 15 : joined ? 500 : 250);
         if (r < 0 && errno == EINTR) continue;
         if (r < 0 || fd.revents & (POLLERR | POLLHUP | POLLNVAL)) { failed = true; break; }
         auto now = Clock::now();
@@ -534,8 +260,6 @@ int main()
             }
         }
         now = Clock::now();
-        turning = steer(now);
-        if (failed) break;
         if (!joined && now >= nextJoin) join();
         if (joined && source.packets() == 0 && now - joinedAt >= rejoinAfter) {
             // Nothing since this join: make the receiver again.
@@ -558,12 +282,6 @@ int main()
             frames.close();
             unlink(output);
             ready = false;
-            haveLast = false;
-            havePrev = false;
-            orient.reset();   // a new stream: north-up assumed again
-            mark.reset();
-            prepared = false;
-            pose.set = false;
         }
         if (now >= nextStatus || failed) {
             const char *state = !joined ? "joining"
@@ -576,13 +294,7 @@ int main()
                 " pps=" + std::to_string(pps) + " idr=" + std::to_string(idr) +
                 " frames=" + std::to_string(frameCount) + " errors=" + std::to_string(decodeErrors) +
                 " rejoins=" + std::to_string(rejoins) + " ki=" + coding + " woc=" + woc +
-                " wocpk=" + std::to_string(wocPackets) +
-                (view.heading ? " up=heading deg=" + (std::isnan(view.deg) ? std::string("-") : std::to_string((int)std::lround(shown) % 360)) +
-                                    " pic=" + (orient.north() ? "north" : "ahead") + " told=" + std::to_string(judged) +
-                                    (view.fill() ? " fill=" + std::to_string(view.W) + "x" + std::to_string(view.H) +
-                                                       " car=" + (mark.have(seconds(now)) ? "1" : "0") + " lbl=" + std::to_string(placed)
-                                                 : std::string())
-                              : std::string(" up=north"));
+                " wocpk=" + std::to_string(wocPackets);
             if (status != lastStatus) { report(status); lastStatus = status; }
             // the daemon's directory came (or came back) after the line was written: write it again
             else if (access(status_file, F_OK) != 0) publish(status);

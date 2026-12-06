@@ -2,10 +2,7 @@
 #
 #   make test     host build + tests: NAL reader (from waze-on-cluster), index,
 #                 MGVF writer, pacing/seek/tail/eof on a fake decoder; the map
-#                 receiver's states on a fake AVB bridge (test/map_receiver_test.sh), its
-#                 heading-up disc (test/turn_test.cpp), which way up the phone's map is
-#                 (test/motion_test.cpp) and its turned frame filling the half, labels upright
-#                 (test/view_test.cpp)
+#                 receiver's states on a fake AVB bridge (test/map_receiver_test.sh)
 #   make target   head-unit binary build/target/ytdec, built in Docker with
 #                 the toolchain image in docker/ (Ubuntu 18.04: gcc 7.5,
 #                 glibc 2.27), linked against stubs of the unit's libmfxhw64,
@@ -33,29 +30,14 @@ HDR = $(wildcard src/*.h)
 .PHONY: all test target target-in-docker clean
 all: test
 
-test: $(BUILD)/host/nal_reader_test $(BUILD)/host/player_test $(BUILD)/host/turn_test $(BUILD)/host/motion_test $(BUILD)/host/view_test
+test: $(BUILD)/host/nal_reader_test $(BUILD)/host/player_test
 	$(BUILD)/host/nal_reader_test
 	$(BUILD)/host/player_test
-	$(BUILD)/host/turn_test
-	$(BUILD)/host/motion_test
-	$(BUILD)/host/view_test
 	CXX="$(CXX)" sh test/map_receiver_test.sh
 
 $(BUILD)/host/nal_reader_test: test/nal_reader_test.cpp src/nal_reader.cpp src/nal_reader.h
 	mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ test/nal_reader_test.cpp src/nal_reader.cpp
-
-$(BUILD)/host/turn_test: test/turn_test.cpp map/turn.h
-	mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) -Imap -o $@ test/turn_test.cpp
-
-$(BUILD)/host/motion_test: test/motion_test.cpp map/motion.h
-	mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) -Imap -o $@ test/motion_test.cpp
-
-$(BUILD)/host/view_test: test/view_test.cpp map/labels.h map/marker.h map/view.h
-	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -Imap -o $@ test/view_test.cpp
 
 $(BUILD)/host/player_test: test/player_test.cpp $(HOST_SRC) $(HDR)
 	mkdir -p $(@D)

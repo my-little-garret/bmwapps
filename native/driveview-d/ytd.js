@@ -27,10 +27,10 @@ const MEDIA_FILES = ['audio.m4a', 'index.bin', 'video.h264'];
 const VIDEO_DIR_MODE = 0o711;
 // thumb.rgba length -> [w, h]: 160x90 in caches from older proxies, 320x180 since 0.1.6
 const THUMB_SIZES = { 57600: [160, 90], 230400: [320, 180] };
-const VERSION = '0.1.13';   // component.json's (test_ytd.js checks): sent with a log report
+const VERSION = '0.1.14';   // component.json's (test_ytd.js checks): sent with a log report
 // the day this build was released (UTC), bumped with VERSION at each release (tools/release.py refuses one in the
 // future). A head unit clock before it is provably wrong: only then does TLS skip the certificate dates (certTime)
-const BUILT = '2026-12-05';
+const BUILT = '2026-12-06';
 // what `hello` says this build answers for real. The frozen names: health, related, hist (feed hist|liked), ytdlp,
 // remote, proxy, stream, download (library, download, remove, auto_download). A package adds its name here (through the integrator) once its command works
 const CAPS = ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'qrlog'];
@@ -81,8 +81,6 @@ function defaults() {
         // undefined: guide beside sock; null: off. rgPort: the tap's UDP port on 127.0.0.1 (rg.PORT); rgProbeMs: how long
         // a carplay runs before the read-only probe looks at it (its libraries loaded)
         guideFile: env.MGU_YT_GUIDE_FILE,
-        // 0.1.12: heading-up for the split screen's map (mapView), the receiver's map-view line. undefined: beside sock; null: off
-        viewFile: env.MGU_YT_VIEW_FILE,
         rgPort: undefined,
         rgProbeMs: 30000,
         mainapps: MAINAPPS,
@@ -1507,8 +1505,6 @@ function Daemon(o) {
     this.opts = Object.assign(defaults(), o || {});
     if (this.opts.cpFile === undefined) this.opts.cpFile = path.join(path.dirname(this.opts.sock), 'carplay-patch');
     if (this.opts.guideFile === undefined) this.opts.guideFile = path.join(path.dirname(this.opts.sock), 'guide');
-    if (this.opts.viewFile === undefined) this.opts.viewFile = path.join(path.dirname(this.opts.sock), 'map-view');
-    this.viewSaid = null;    // the map-view line written (null: none, north-up)
     if (this.opts.netLastFile === undefined) this.opts.netLastFile = path.join(this.opts.stateDir, 'net-last.json');
     this.rg = null;          // rg.Receiver while the split screen's receiver is on
     this.rgProbe = null;     // {pid, code, at}: the last probe of a carplay (rg.probe), kept across the receiver's off/on
@@ -2222,7 +2218,6 @@ Daemon.prototype.onLine = function (line) {
     case 'download': return this.download(m.id, m.meta, m.quality);
     case 'remove': return this.remove(m.id);
     case 'auto_download': return this.setAutoMax(m.max);
-    case 'map_view': return this.mapView(m);   // 0.1.12
     // 0.1.13: uplink {auto, active}: the app's setting and whether MyTube is on screen; uplink_connect: join the hotspot now
     case 'uplink': this.uplink.want(m.auto === true, m.active === true); return this.emit(this.uplink.summary());
     case 'uplink_connect': return this.uplink.connect().then((r) => { this.emit({ ev: 'uplink_connect', ok: r.ok, error: r.ok ? undefined : r.error }); this.emit(this.uplink.summary()); });
@@ -2243,7 +2238,6 @@ Daemon.prototype.setMapEnabled = function (on) {
         }
     } catch (e) { this.log('map setting: ' + e.message); return; }
     this.mapWanted = on;
-    if (!on) this.mapView({ up: 'north' });
     this.guard(() => this.cpTick());
     this.guard(() => this.rgTick());
     if (this.mapJob) return;
@@ -2351,36 +2345,6 @@ Daemon.prototype.rgSnapshot = function () {
     const s = r ? r.g.snapshot() : null;
     return 'route guidance receiver=' + (r ? 'on' : 'off') + ' tap=' + (r ? r.tap : '-') + (r ? ' msgs=' + r.counts.msg + ' rg=' + r.counts.rg + ' bad=' + r.counts.bad : '') +
         ' route=' + (s ? s.st + (s.src ? '/' + s.src : '') : '-') + ' probe=' + (this.rgProbe ? this.rgProbe.code : '-');
-};
-// 0.1.12, heading-up for the split screen's map: map_view {up: 'heading' | 'north', deg?: 0-360 | null, kmh?: n | null,
-// w?, h?: the half's size on the screen (0.1.13), zoom?: 1-3}
-// - the app's setting, the car's heading (from its own position, the app's heading.js) and speed. The receiver
-// (map_receiver.cpp) reads the line 4 times a second from this root-owned directory and turns the picture's centre disc
-// so that ahead is up - unless the picture is heading-up already (the phone's bird's-eye view, told from how it moves at
-// speed: motion.h). North-up (or the receiver off) removes it. Replaced whole; written only when it changes (the
-// heading to 0.1 degree, the speed to 5 km/h).
-Daemon.prototype.mapView = function (m) {
-    const f = this.opts.viewFile;
-    if (!f) return undefined;
-    const heading = !!m && m.up === 'heading';
-    const deg = heading && typeof m.deg === 'number' && isFinite(m.deg) && m.deg >= 0 && m.deg <= 360 ? (Math.round(m.deg * 10) / 10) % 360 : null;
-    const kmh = heading && typeof m.kmh === 'number' && isFinite(m.kmh) && m.kmh >= 0 && m.kmh < 400 ? Math.round(m.kmh / 5) * 5 : null;
-    // 0.1.13: the app's half on the screen (w x h pixels, even) and its zoom: the receiver's turned frame fills it
-    const side = (v, hi) => (typeof v === 'number' && isFinite(v) && v >= 64 && v <= hi ? Math.floor(v / 2) * 2 : null);
-    const w = side(m && m.w, 1920), h = side(m && m.h, 720);
-    const zoom = m && typeof m.zoom === 'number' && isFinite(m.zoom) && m.zoom >= 1 && m.zoom <= 3 ? Math.round(m.zoom * 100) / 100 : null;
-    const size = heading && w !== null && h !== null ? ' w=' + w + ' h=' + h + (zoom !== null ? ' zoom=' + zoom : '') : '';
-    const text = heading ? 'up=heading deg=' + (deg === null ? '-' : deg.toFixed(1)) + ' kmh=' + (kmh === null ? '-' : kmh) + size + '\n' : null;
-    if (text === this.viewSaid && (text === null || fs.existsSync(f))) return undefined;
-    if ((text === null) !== (this.viewSaid === null)) this.log('map view: ' + (heading ? 'heading-up' : 'north-up'));
-    this.viewSaid = text;
-    try {
-        if (text === null) { try { fs.unlinkSync(f); } catch (e) { if (e.code !== 'ENOENT') throw e; } return undefined; }
-        fs.writeFileSync(f + '.tmp', text, { mode: 0o644 });
-        fs.chmodSync(f + '.tmp', 0o644);
-        fs.renameSync(f + '.tmp', f);
-    } catch (e) { this.log('map view file: ' + e.message); this.viewSaid = undefined; }
-    return undefined;
 };
 // hello {app, lang?, region?, splitMap?}. Older clients leave the receiver preference untouched.
 Daemon.prototype.hello = function (m) {

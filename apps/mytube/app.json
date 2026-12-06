@@ -2,7 +2,7 @@
   "id": "driveview",
   "title": "MyTube",
   "description": "Video in the car: an unofficial client for YouTube. Your Home, Subscriptions, Watch later, History and playlists (signed in on the car), search, channels and chapters; the sound through the car's media player, the picture only while parked (a podcast view while driving). Needs the driveview-d tool.",
-  "version": "0.1.18",
+  "version": "0.1.19",
   "license": "GPL-3.0-or-later",
   "vendor": "custom",
   "loggingId": "OADV",
@@ -37,13 +37,6 @@
         "mainSinkSoundPropertyChanged",
         "sinkNotification"
       ]
-    }
-  },
-  "signalsFit": {
-    "de.bmw.infotainment.navigation.positioning.Positioning": {
-      "fields": ["currentLocation"],
-      "instances": ["Main_Instance", "1"],
-      "_why": "the split screen's heading-up map: the car's heading from its own position (heading.js); declared at build where the car's catalog has it (kit/tools/build.py fit_signals)"
     }
   },
   "screens": [
@@ -226,29 +219,6 @@
       "enabledWhen": ["video_driving", "video_driving_agreed", "screen_split"],
       "type": "bool",
       "default": true
-    },
-    {
-      "key": "map_up",
-      "label": "Map direction",
-      "enabledWhen": ["video_driving", "video_driving_agreed", "screen_split"],
-      "type": "choice",
-      "default": "heading",
-      "options": [
-        ["heading", "Direction of travel"],
-        ["north", "As the phone sends it"]
-      ]
-    },
-    {
-      "key": "map_zoom",
-      "label": "Map scale (Direction of travel)",
-      "enabledWhen": ["video_driving", "video_driving_agreed", "screen_split"],
-      "type": "choice",
-      "default": "normal",
-      "options": [
-        ["wide", "Wide"],
-        ["normal", "Standard"],
-        ["close", "Close-up"]
-      ]
     },
     {
       "key": "language",
