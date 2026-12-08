@@ -1962,7 +1962,9 @@ async function wp5Frames(x) {
     assert.ok(tgt(/^h:0:SHORT000001$/), 'Show Shorts on: the Short shows');
     hu.ctx.settings.set('shorts', false);
     console.log('ok   WP5 History page (rail), Shorts only with the setting');
-    // a live tile (live:true): a red LIVE tag where the length goes; a tap or a rest on it asks nothing, a note says why
+    // a live tile (live:true): a red LIVE tag where the length goes; a rest on it looks nothing up ahead, a tap plays it
+    // (service 0.1.15) as a live: the player has the LIVE mark where the bar goes, no -10 s / +10 s, Repeat or Download,
+    // and nothing seeks
     {
         const { Recorder } = require(path.join(hu.kitDir, 'record'));
         const rr = [], orr = Recorder.prototype.roundRect;
@@ -1974,16 +1976,39 @@ async function wp5Frames(x) {
         const nPlay = d.cmds('play').length, nPre = d.cmds('prefetch').length;
         disp.onPageFocus('h:0:LIVE0000001');
         await sleep(1300);
+        assert.strictEqual(d.cmds('prefetch').length, nPre, 'no lookup ahead for a live video');
         tgt(/^h:0:LIVE0000001$/).run();
+        await until(() => d.cmds('play').length === nPlay + 1, 2000, 'a live tile plays');
+        const pc = d.cmds('play').slice(-1)[0];
+        assert.ok(pc.id === 'LIVE0000001' && pc.live === true && pc.at === undefined, 'played as a live: ' + JSON.stringify(pc));
+        d.send({ ev: 'state', state: 'playing', id: 'LIVE0000001', title: 'On air', buffering: false, live: true });
+        d.send({ ev: 'time', elapsed: 5000, total: 0 });
+        await sleep(100); rr.length = 0; await drawn();
+        const keys = disp.pageTargets.map((x) => x.key);
+        assert.ok(texts.indexOf('LIVE') >= 0 && rr.indexOf('#cc0000') >= 0, 'the player\'s LIVE mark: ' + texts.join('|'));
+        assert.ok(keys.indexOf('ov:play') >= 0 && keys.indexOf('ov:close') >= 0, 'the player\'s controls: ' + keys);
+        ['ov:rw', 'ov:ff', 'ov:bar', 'ov:repeat', 'ov:dl'].forEach((k) => assert.ok(keys.indexOf(k) < 0, 'no ' + k + ' for a live: ' + keys));
+        parked();   // the full player (its overlay): the same
+        await sleep(300); rr.length = 0; await drawn();
+        const pk = disp.pageTargets.map((x) => x.key);
+        assert.ok(pk.indexOf('ov:play') >= 0, 'the overlay: ' + pk);
+        ['ov:rw', 'ov:ff', 'ov:bar', 'ov:repeat', 'ov:dl'].forEach((k) => assert.ok(pk.indexOf(k) < 0, 'no ' + k + ' for a live: ' + pk));
+        assert.ok(texts.indexOf('LIVE') >= 0 && rr.indexOf('#cc0000') >= 0, 'the overlay\'s LIVE mark: ' + texts.join('|'));
+        const nSeek = d.cmds('seek').length;
+        if (hu.handlers.BTN_FF) hu.handlers.BTN_FF();
+        if (hu.handlers.BTN_RW) hu.handlers.BTN_RW();
+        await sleep(100);
+        assert.strictEqual(d.cmds('seek').length, nSeek, 'nothing seeks in a live');
+        d.send({ ev: 'state', state: 'idle' });
+        hu.handlers.BTN_LIST();
         await sleep(100); await drawn();
-        assert.deepStrictEqual([d.cmds('play').length, d.cmds('prefetch').length], [nPlay, nPre], 'no play, no prefetch for a live video');
-        assert.ok(texts.indexOf("Live videos can't be played yet") >= 0 && tgt(/^h:0:LIVE0000001$/), 'the note, the page stays: ' + texts.join('|'));
         tgt(/^h:0:HIST0000001$/).run();
-        await until(() => d.cmds('play').length === nPlay + 1, 2000, 'a normal tile still plays');
+        await until(() => d.cmds('play').length === nPlay + 2, 2000, 'a normal tile still plays');
+        assert.ok(d.cmds('play').slice(-1)[0].live === undefined, 'not a live');
         d.send({ ev: 'state', state: 'idle' });
         hu.handlers.BTN_LIST();
         Recorder.prototype.roundRect = orr;
-        console.log('ok   live tile: red LIVE tag, a tap shows the note and asks nothing');
+        console.log('ok   live tile: red LIVE tag; a tap plays it as a live (LIVE mark, no seeking, Repeat or Download)');
     }
     // the health check: run on opening, rows as they come, Run again
     hu.handlers.BTN_HEALTH();

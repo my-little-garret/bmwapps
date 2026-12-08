@@ -27,10 +27,10 @@ const MEDIA_FILES = ['audio.m4a', 'index.bin', 'video.h264'];
 const VIDEO_DIR_MODE = 0o711;
 // thumb.rgba length -> [w, h]: 160x90 in caches from older proxies, 320x180 since 0.1.6
 const THUMB_SIZES = { 57600: [160, 90], 230400: [320, 180] };
-const VERSION = '0.1.14';   // component.json's (test_ytd.js checks): sent with a log report
+const VERSION = '0.1.15';   // component.json's (test_ytd.js checks): sent with a log report
 // the day this build was released (UTC), bumped with VERSION at each release (tools/release.py refuses one in the
 // future). A head unit clock before it is provably wrong: only then does TLS skip the certificate dates (certTime)
-const BUILT = '2026-12-06';
+const BUILT = '2026-12-08';
 // what `hello` says this build answers for real. The frozen names: health, related, hist (feed hist|liked), ytdlp,
 // remote, proxy, stream, download (library, download, remove, auto_download). A package adds its name here (through the integrator) once its command works
 const CAPS = ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'qrlog'];
@@ -161,7 +161,9 @@ const isMembers = (t) => /BADGE_STYLE_TYPE_MEMBERS|"Members (only|first)"/i.test
 const LIVE_VALUES = ['LIVE', 'UPCOMING', 'THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE', 'BADGE_STYLE_TYPE_LIVE_NOW'];
 const isLive = (marks, duration) => duration === null && marks.some((x) => LIVE_VALUES.indexOf(x) >= 0);
 // \bage\b: "confirm your age", "age-restricted"; never yt-dlp's "Unable to download API page / webpage" (the network)
-const PERMANENT_RE = /unavailable|private|removed|terminated|copyright|members|\bage\b|not available in your country|can't be played|can't play|head unit clock|blocking this connection/i;   // the last: ytfetch.py BOT_MSG, no retry nor yt-dlp update
+const PERMANENT_RE = /unavailable|private|removed|terminated|copyright|members|\bage\b|not available in your country|can't be played|can't play|hasn't started|still processing|can't be downloaded|head unit clock|blocking this connection/i;   // the last: ytfetch.py BOT_MSG, no retry nor yt-dlp update
+// a live's audio files (ytfetch.py fetch_live): only these names, in the video's own folder
+const LIVE_FILE_RE = /^audio\.live\.\d{1,6}\.m4a$/;
 // a fetch that failed for the network (the car offline), not for the video
 const NET_RE = /internet uid|name resolution|resolve|getaddrinfo|EAI_AGAIN|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|ECONNREFUSED|ECONNRESET|ETIMEDOUT|timed out|unreachable|No route to host|Connection refused|urlopen error|offline/i;
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -1694,7 +1696,7 @@ Daemon.prototype.positions = function () {
 };
 Daemon.prototype.savePos = function (force) {
     const c = this.cur;
-    if (!c || !this.total || (this.head || this.headFile) && !c.durationMs) return;   // (the head's own ~60 s total is no length)
+    if (!c || c.live || !this.total || (this.head || this.headFile) && !c.durationMs) return;   // (the head's own ~60 s total is no length; a live has none)
     if (!force && Date.now() - (this.posAt || 0) < 15000) return;
     this.posAt = Date.now();
     const p = this.positions(), m = readMeta(c.dir, c.id);
@@ -2182,7 +2184,7 @@ Daemon.prototype.onLine = function (line) {
     case 'ytdlp': return typeof m.auto === 'boolean' ? this.setYtdlpAuto(m.auto) : this.sendYtdlp();
     case 'search': return this.search(m.q);
     case 'thumb': return this.thumb(m.id);
-    case 'play': return this.play(m.id, m.rect, !!m.fill, m.at, m.quality, m.skip, undefined, m.noUpscale === true, m.next);
+    case 'play': return this.play(m.id, m.rect, !!m.fill, m.at, m.quality, m.skip, undefined, m.noUpscale === true, m.next, m.live === true);
     case 'pause': return this.pause();
     case 'resume': return this.resume();
     case 'seek': return this.seek(m.ms);
@@ -2850,6 +2852,7 @@ Daemon.prototype.sendState = function (pct) {
     const o = { ev: 'state', state: this.state, pct: pct === undefined ? (this.state === 'preparing' ? this.pct || 0 : null) : pct,
         id: this.cur ? this.cur.id : null, title: this.cur ? this.cur.title : null, buffering: this.buffering };
     if (this.ram && this.cur) o.stored = this.cur.stored || 'flash';   // WP8 (cap `stream`): where the playing video is held
+    if (this.cur && this.cur.live) o.live = true;   // a live broadcast (0.1.15): no length, no seeking
     this.emit(o);
 };
 // playing ahead of the video fetched so far, while the fetcher still writes it
@@ -3344,13 +3347,15 @@ Daemon.prototype.pruneThumbs = function (tdir) {
 // head-up display's list (hudList); at most HUD_NEXT, kept over quality restarts.
 // Every play keeps its start in this.restart until its first tick puts it there; a pause, resume, seek (or fill) sent
 // meanwhile changes it (the last word counts), a stop or another play replaces it.
+// live: the app's tile says it is a live broadcast (0.1.15): no resume point is looked up. The fetcher's meta says
+// for sure (c.live); a live plays from LIVE_LAG behind the newest part, never from a saved place.
 Daemon.prototype.markStartup = function (startup, phase) {
     if (!startup || startup.phases.has(phase)) return;
     startup.phases.add(phase);
     const time = process.hrtime(startup.started);
     this.log('startup ' + phase + '=' + (time[0] * 1000 + Math.round(time[1] / 1e6)) + ' ms');
 };
-Daemon.prototype.play = async function (id, rect, fill, at, quality, skip, restore, noUpscale, next) {
+Daemon.prototype.play = async function (id, rect, fill, at, quality, skip, restore, noUpscale, next, live) {
     if (!isVid(id)) return this.emit({ ev: 'error', msg: 'bad id' });
     if (!/^\d{2,4}x\d{2,4}$/.test(String(rect))) rect = '1280x720';
     const startup = restore ? null : { started: process.hrtime(), phases: new Set() };
@@ -3366,7 +3371,7 @@ Daemon.prototype.play = async function (id, rect, fill, at, quality, skip, resto
     // History says where to resume: the fetch below waits for it and reads its info file (--info) instead of looking up
     this.prefetch(id);
     // no YouTube position on the tile (Continue watching): ask the account's History, 2.5 s at most, meanwhile the stop
-    const ask = !restore && this.opts.resume && !(Number(at) > 10000) && this.account.load()
+    const ask = !restore && !live && this.opts.resume && !(Number(at) > 10000) && this.account.load()
         ? withTimeout(this.account.resumeAt(id), 2500, 'history').catch((e) => { this.log('resume: ' + e.message); return 0; }) : null;
     await Promise.all([this.stop(null), this.stopDownload()]);   // playing always wins: a download starts again later
     if (this.restart !== own) return undefined;   // stopped, or replaced, while the one before stopped
@@ -3383,11 +3388,12 @@ Daemon.prototype.play = async function (id, rect, fill, at, quality, skip, resto
     let chapters;
     try { chapters = mb ? JSON.parse(mb.toString('utf8')).chapters : undefined; } catch (e) { /* none */ }
     this.cur = { id: id, title: meta0.title, durationMs: meta0.duration_s > 0 ? meta0.duration_s * 1000 : undefined, dir: dir, rect: rect, fill: fill, noUpscale: !!noUpscale, gen: gen, height: qualityHeight(quality, readJson(this.opts.leaseFile)),
-        skip: Array.isArray(skip) ? skip.filter((x) => typeof x === 'string') : null, chapters: chapters, next: hudNext(next) };
+        skip: Array.isArray(skip) ? skip.filter((x) => typeof x === 'string') : null, chapters: chapters, next: hudNext(next),
+        quality: quality, live: !!live };
     this.cur.startup = startup;
     const was = this.positions()[id];
     // the furthest of where it was left here and YouTube's own position (at: another device's): seek there on the first tick
-    if (!restore && !own.sought) own.ms = !this.opts.resume ? 0 : Math.max(was && !was.done && was.ms > 10000 ? was.ms : 0, Number(at) > 10000 ? Math.floor(Number(at)) : 0);
+    if (!restore && !own.sought) own.ms = !this.opts.resume || live ? 0 : Math.max(was && !was.done && was.ms > 10000 ? was.ms : 0, Number(at) > 10000 ? Math.floor(Number(at)) : 0);
     this.posAt = Date.now();
     this.pct = 0;
     this.fetchedMs = Infinity;
@@ -3435,8 +3441,10 @@ Daemon.prototype.play = async function (id, rect, fill, at, quality, skip, resto
     this.markStartup(startup, 'media_ready');
     try { const now = new Date(); fs.utimesSync(dir, now, now); } catch (e) { /* LRU recency only */ }
     this.sendExtras();
-    this.loadSegments(this.cur).catch((e) => this.log('sponsorblock: ' + e));
-    this.trackStart(this.cur).catch((e) => this.log('history: ' + e));
+    if (!this.cur.live) {   // a live: no SponsorBlock segments, and no watch-history pings (a VOD's length and places)
+        this.loadSegments(this.cur).catch((e) => this.log('sponsorblock: ' + e));
+        this.trackStart(this.cur).catch((e) => this.log('history: ' + e));
+    }
     this.prune();
     this.deaths = 0;
     this.paused = false;
@@ -3452,7 +3460,7 @@ Daemon.prototype.play = async function (id, rect, fill, at, quality, skip, resto
         // never connect before the leftover sweep; a car without the services: the line that says so
         await withTimeout(this.ready, 10000, 'audio service').catch((e) => { throw this.audio.unsupported ? new Error(this.audio.unsupported) : e; });
         if (gen !== this.gen) return undefined;
-        if (headMs !== null && !this.fullReady) this.head = { ms: headMs };
+        if (headMs !== null && !this.fullReady) this.head = { ms: this.cur.live && this.cur.liveMs > 0 ? this.cur.liveMs : headMs };
         if (own.paused) { // paused while it started (a paused quality restart): no sound until resume starts it at ms
             if (this.restart === own) this.restart = null;
             this.paused = true;
@@ -3462,7 +3470,7 @@ Daemon.prototype.play = async function (id, rect, fill, at, quality, skip, resto
             this.setState('paused');
             return undefined;
         }
-        await this.startAudio(path.join(this.cur.dir, this.head ? 'audio.head.m4a' : 'audio.m4a'), gen);
+        await this.startAudio(this.audioFile(), gen);
     } catch (e) {
         if (gen !== this.gen) return this.audio.release();
         return this.failPlayback(e.message);
@@ -3471,13 +3479,59 @@ Daemon.prototype.play = async function (id, rect, fill, at, quality, skip, resto
     this.ticking = true;
     this.spawnYtdec(null);
     this.setState('playing');
+    if (this.cur.live) return this.liveNext();   // a newer live file came during the connect
     if (this.head && this.fullReady) await this.switchToFull(); // audio.m4a came during the connect
     return undefined;
+};
+// The file for the player: a live's newest (ytfetch.py fetch_live), else the head until audio.m4a is complete
+Daemon.prototype.audioFile = function () {
+    const c = this.cur;
+    return path.join(c.dir, c.live && c.liveFile ? c.liveFile : this.head ? 'audio.head.m4a' : 'audio.m4a');
+};
+// ---- a live broadcast (0.1.15). Its audio is a chain of files, each from 0 to as far as it was fetched (silent
+// frames before the part around playback: the player's times are the broadcast's). this.head is the end of the one
+// the player has (this.playerFile), so playing up to it waits as on the head; the newest (c.liveFile, ending at
+// c.liveMs; c.liveFinal: the broadcast's end, no head after it) replaces it as the head's switch to audio.m4a does.
+Daemon.prototype.onLiveAudio = function (file, ms, final) {
+    const c = this.cur;
+    c.liveFile = file;
+    c.liveMs = ms;
+    c.liveFinal = !!final;
+    this.log('live audio: ' + file + ' to ' + ms + ' ms' + (final ? ' (the broadcast ended)' : ''));
+    return this.liveNext();
+};
+// the player onto the newest live file, once nothing else is under way (each of those calls it again when done)
+Daemon.prototype.liveNext = function () {
+    const c = this.cur;
+    if (!c || !c.live || !c.liveFile || !this.ticking || this.switching || this.recovering || this.replayingNow()) return undefined;
+    if (this.playerFile === c.liveFile) return undefined;
+    if (this.paused) { // resume() replays the newest; its head first (a resume near the old end would wait for nothing)
+        this.head = c.liveFinal ? null : { ms: c.liveMs };
+        if (c.liveFinal) this.fullReady = true;
+        this.headWait = false;
+        if (this.stoppedAt === null || this.stoppedAt === undefined) this.stoppedAt = this.elapsed;
+        return undefined;
+    }
+    return this.switchToFull(true);
+};
+// the fetcher of a live ended while playing (not the broadcast's end): the live again from its newest part (a new
+// play: a new time base), 3 times in 10 minutes at most; else an error (fell out of what YouTube keeps, ...)
+Daemon.prototype.liveAgain = function (why) {
+    const c = this.cur, t = this.liveTries, now = Date.now();
+    const n = (t && t.id === (c && c.id) && now - t.at < 600000 ? t.n : 0) + 1;
+    if (!c || c.stopped || PERMANENT_RE.test(why) || n > 3) return false;
+    this.liveTries = { id: c.id, n: n, at: t && t.id === c.id && n > 1 ? t.at : now };
+    const gen = this.gen, wait = (this.opts.fetchRetryMs || [])[Math.min(n - 1, 1)] || 0;
+    this.log('fetch ' + c.id + ': ' + why + ' - the live again in ' + wait + ' ms (' + n + ' of 3)');
+    sleep(wait).then(() => (gen === this.gen && this.cur === c ? this.refetch(c.quality, c.height) : undefined))
+        .catch((e) => this.log('live again: ' + e));
+    return true;
 };
 // connect + playFile, once more after a wait (BMW can refuse a route just after a disconnect: E_NOT_POSSIBLE, seen on
 // marilykinson-glitch's car); gen: the play or resume it belongs to, gone stale -> the first error, no second try
 Daemon.prototype.startAudio = async function (file, gen) {
     this.headFile = path.basename(file) === 'audio.head.m4a'; // the player's file: paused on the head, onFullAudio drops `head` first
+    this.livePlayer(file);
     let size = '?';
     try { size = fs.statSync(file).size; } catch (e) { /* missing: playFile says so */ }
     this.log('audio: ' + path.basename(file) + ' (' + size + ' B) to the player');
@@ -3504,28 +3558,44 @@ Daemon.prototype.onFullAudio = function () {
     }
     return this.switchToFull();
 };
+// a live file given to the player: it is the one this.head ends (none after the broadcast's last)
+Daemon.prototype.livePlayer = function (file) {
+    const c = this.cur;
+    if (!c || !c.live || !c.liveFile || path.basename(file) !== c.liveFile) return;
+    this.playerFile = c.liveFile;
+    this.head = c.liveFinal ? null : { ms: c.liveMs };
+    if (c.liveFinal) this.fullReady = true;
+};
 // playFile(audio.m4a) on the live connection, then setTime at the extrapolated clock (ytdec keeps its own meanwhile).
 // Waiting (waitFull stopped the player): audio.m4a on a new connection instead, as resume() does - the stopped player
 // ignores playFile on its own (car, 2026-11-20: replay OK, then no tick, the clock frozen at a quality restart's place).
-Daemon.prototype.switchToFull = async function () {
+// live: the same to a live's newest file (liveNext); its start is silent frames, so the moment before setTime is quiet.
+Daemon.prototype.switchToFull = async function (live) {
+    const c = this.cur, what = live ? 'live ' + this.playerFile + ' -> ' + c.liveFile : 'head -> full';
+    const done = () => {
+        if (!live) { try { fs.unlinkSync(path.join(c.dir, 'audio.head.m4a')); } catch (e) { /* gone, or stopped meanwhile */ } }
+        else if (this.cur === c) this.liveNext();   // (a newer one came meanwhile)
+    };
     if (this.headWait) {
-        this.log('audio: head -> full at ' + this.elapsed + ' (waiting)');
+        this.log('audio: ' + what + ' at ' + this.elapsed + ' (waiting)');
         this.stoppedAt = this.elapsed;
         this.head = null;
         this.headWait = false;
         this.checkBuffering();
-        await this.replayAt('audio switch');
-        try { fs.unlinkSync(path.join(this.cur.dir, 'audio.head.m4a')); } catch (e) { /* gone, or stopped meanwhile */ }
+        await this.replayAt('audio switch');   // (startAudio: the live file's head)
+        done();
         return undefined;
     }
     const gen = this.gen;
     this.switching = true;
     this.head = null;
     this.sawPlay = false;
-    this.log('audio: head -> full at ' + this.elapsed);
+    this.log('audio: ' + what + ' at ' + this.elapsed);
     let target;
     try {
-        await this.audio.replay(path.join(this.cur.dir, 'audio.m4a'));
+        const file = live ? path.join(c.dir, c.liveFile) : path.join(c.dir, 'audio.m4a');
+        await this.audio.replay(file);
+        this.livePlayer(file);
         this.headFile = false;
         if (gen !== this.gen) return undefined;
         target = this.elapsed + (Date.now() - this.lastTickAt);
@@ -3543,12 +3613,13 @@ Daemon.prototype.switchToFull = async function () {
     this.settle = { ms: target, until: Date.now() + 3000 };
     if (this.paused) await this.hold(target); // paused during the switch: the playFile started it
     this.checkBuffering();
-    try { fs.unlinkSync(path.join(this.cur.dir, 'audio.head.m4a')); } catch (e) { /* the player keeps reading it until then */ }
+    done();   // (audio.head.m4a: the player keeps reading it until then)
     return undefined;
 };
-// past the head before audio.m4a: pause the player and ytdec at ms, buffering until onFullAudio switches
+// past the head before audio.m4a: pause the player and ytdec at ms, buffering until onFullAudio switches (a live:
+// until its next file, liveNext)
 Daemon.prototype.waitFull = function (ms) {
-    this.log('audio: past the head at ' + ms + ', waiting for audio.m4a');
+    this.log('audio: past the head at ' + ms + ', waiting for ' + (this.cur && this.cur.live ? 'the next live audio' : 'audio.m4a'));
     this.headWait = true;
     this.elapsed = ms;
     this.firstTime(ms);
@@ -3608,7 +3679,10 @@ Daemon.prototype.fetchVideo = function (id, dir, how, at) {
                 this.fetcher = null;
                 this.preparing = null;
                 if (done && why === 'exit 0') this.fetchedMs = Infinity;
-                else if (started && c.stream && this.restreamLater(err || why)) { /* the video again from where it plays */ }
+                else if (started && c.live) { // never restreamed from a point: the live again, or an error
+                    if (!this.liveAgain(err || why)) this.failPlayback('fetch: ' + (err || why)).catch((e) => this.log(e));
+                    return;
+                } else if (started && c.stream && this.restreamLater(err || why)) { /* the video again from where it plays */ }
                 else if (started && this.resumeFetch(id, dir, err || why)) { /* fetched again after a wait */ }
                 else if (started && !this.fullReady) { // playing the head: the rest of the audio never comes
                     this.failPlayback('fetch: ' + (err || why)).catch((e) => this.log(e));
@@ -3651,8 +3725,20 @@ Daemon.prototype.fetchVideo = function (id, dir, how, at) {
                 if (m.title) this.cur.title = String(m.title);
                 if (m.duration_s > 0) this.cur.durationMs = m.duration_s * 1000;
                 if (Array.isArray(m.chapters)) this.cur.chapters = m.chapters;
+                if (!again && !!m.live !== !!c.live) {   // (the app's tile may say otherwise: the lookup is right)
+                    c.live = !!m.live;
+                    if (c.live && this.restart) this.restart.ms = 0;   // a live starts at its own point, never a saved one
+                    this.log('fetch ' + id + ': ' + (c.live ? 'a live broadcast' : 'not live'));
+                    this.sendState();
+                }
             } else if (m.ev === 'audio') pct(0.7 * (Number(m.pct) || 0));
-            else if (m.ev === 'audio_head' && Number(m.ms) > 0) { if (head === null) { this.markStartup(c.startup, 'audio_ready'); head = Number(m.ms); pct(70); } }
+            else if (m.ev === 'audio_head' && Number(m.ms) > 0) {
+                if (c.live && LIVE_FILE_RE.test(String(m.file))) { c.liveFile = m.file; c.liveMs = Number(m.ms); }
+                if (head === null) { this.markStartup(c.startup, 'audio_ready'); head = Number(m.ms); pct(70); }
+            } else if (m.ev === 'audio_live' && c.live && LIVE_FILE_RE.test(String(m.file)) && Number(m.ms) > 0) {
+                if (started) this.onLiveAudio(m.file, Number(m.ms), m.final === true);
+                else { c.liveFile = m.file; c.liveMs = Number(m.ms); c.liveFinal = m.final === true; if (head === null) head = c.liveMs; }
+            }
             else if (m.ev === 'audio_ready') {
                 this.markStartup(c.startup, 'audio_ready');
                 audio = true;
@@ -3708,13 +3794,13 @@ Daemon.prototype.resumeFetch = function (id, dir, why) {
 // holds whether or not its 'trim' came yet; the stream's own start needs no margin.
 Daemon.prototype.outsideRam = function (ms) {
     const c = this.cur;
-    if (!c || !c.stream || !this.fullReady || this.head) return false;
+    if (!c || !c.stream || c.live || !this.fullReady || this.head) return false;
     const low = Math.max(c.lowMs || 0, (c.fedMax || 0) - (c.behindMs || this.opts.streamBehindMs) + 2000);
     return ms < low || (this.fetchedMs !== Infinity && ms > this.fetchedMs + this.opts.streamJumpMs);
 };
 Daemon.prototype.restream = function (ms, why) {
     const c = this.cur;
-    if (!c || !c.stream || !this.fullReady) return false;
+    if (!c || !c.stream || c.live || !this.fullReady) return false;   // (a live's fetcher skips ahead itself)
     c.restreamAt = Date.now();
     const n = c.restreams = (c.restreams || 0) + 1;   // a newer restream before the old fetcher is gone: only it goes on
     this.log('restream ' + c.id + ' at ' + ms + ' (' + why + '; window from ' + (c.lowMs || 0) + ', fetched to ' + this.fetchedMs + ')');
@@ -3738,7 +3824,7 @@ Daemon.prototype.restream = function (ms, why) {
 // waiting for audio.m4a, cannot restream then (the fetcher still writes the audio): the first tick on the full file does.
 Daemon.prototype.catchUp = function (elapsed) {
     const c = this.cur;
-    if (!c || !c.stream || !this.fullReady || this.head || Date.now() - (c.restreamAt || 0) < this.opts.restreamMs) return;
+    if (!c || !c.stream || c.live || !this.fullReady || this.head || Date.now() - (c.restreamAt || 0) < this.opts.restreamMs) return;
     if (elapsed + 2000 < (c.lowMs || 0)) return void this.restream(elapsed, 'before the stream');
     if (this.fetchedMs === Infinity || elapsed <= this.fetchedMs + this.opts.streamJumpMs) return;
     this.restream(elapsed, 'behind the clock');
@@ -3930,7 +4016,7 @@ Daemon.prototype.replayFile = async function (why, me) {
     try {
         await this.audio.release();
         if (gone()) return;
-        await this.startAudio(path.join(this.cur.dir, this.head ? 'audio.head.m4a' : 'audio.m4a'), gen);
+        await this.startAudio(this.audioFile(), gen);
     } catch (e) {
         if (!gone()) await this.failPlayback(why + ': ' + e.message);
         return;
@@ -3948,6 +4034,7 @@ Daemon.prototype.replayFile = async function (why, me) {
     this.settle = { ms: at, until: Date.now() + 3000 };
     this.lastTickAt = Date.now(); // the clock extrapolates from here, not from before the stop
     await this.audio.seek(at);
+    if (!gone()) this.liveNext();   // a live file newer than the one just started came meanwhile
 };
 // `loop` on, the audio at its end: the same video again from 0 with nothing torn down. The player stopped at the file's
 // end, so this is a stop mid-file held at 0 (seek keeps stoppedAt) and started again there (replayAt: a new connection,
@@ -3956,7 +4043,7 @@ Daemon.prototype.replayFile = async function (why, me) {
 // plays again). SponsorBlock skips again. False (not looped): not playing the full audio yet, or a start under way.
 Daemon.prototype.loopAgain = function () {
     const c = this.cur;
-    if (!c || this.state !== 'playing' || this.head || !this.fullReady || this.restart) return false;
+    if (!c || c.live || this.state !== 'playing' || this.head || !this.fullReady || this.restart) return false;
     this.log('loop ' + c.id + ': again from 0');
     // the pass watched to its end: kept (done) and told to the History before the clock goes back; the next watchtime
     // range starts at 0 (left at the end, it would run backwards: st past et)
@@ -3972,6 +4059,7 @@ Daemon.prototype.loopAgain = function () {
     return true;
 };
 Daemon.prototype.seek = async function (ms) {
+    if (this.cur && this.cur.live) return;   // a live plays on from where it is (its fetcher follows playback)
     ms = Math.max(0, Math.floor(Number(ms) || 0));
     if (this.restart) { this.restart.ms = ms; this.restart.sought = true; } // the start under way ends there, not where it was left
     if (this.waiting()) return;
@@ -4021,12 +4109,12 @@ Daemon.prototype.requality = async function (quality) {
 // the same video fetched again at quality (height h) from where it is, paused if it was (a restart under way: its place)
 Daemon.prototype.refetch = async function (quality, h) {
     const c = this.cur, was = this.restart;
-    const restore = { ms: was ? was.ms : this.elapsed, paused: was ? was.paused : this.state === 'paused', fill: was ? was.fill : undefined, height: h, restore: true };
+    const restore = { ms: c.live ? 0 : was ? was.ms : this.elapsed, paused: was ? was.paused : this.state === 'paused', fill: was ? was.fill : undefined, height: h, restore: true };
     this.restart = restore;
     await this.stop(null);
     if (this.restart !== restore) return undefined;   // stopped, replaced or asked again meanwhile: this one is cancelled
     this.rmTree(c.dir);
-    return this.play(c.id, c.rect, c.fill, null, quality, c.skip, restore, c.noUpscale, c.next);
+    return this.play(c.id, c.rect, c.fill, null, quality, c.skip, restore, c.noUpscale, c.next, c.live);
 };
 
 // ---- MediaPlayer events
@@ -4081,7 +4169,7 @@ Daemon.prototype.onTime = function (v) {
     if (now - this.lastTimeEv >= 240) { // <= 4/s
         this.lastTimeEv = now;
         this.timeSent = true;
-        this.emit({ ev: 'time', elapsed: v.elapsed, total: this.total });
+        this.emit({ ev: 'time', elapsed: v.elapsed, total: this.cur.live ? 0 : this.total });   // (a live: no length)
     }
 };
 Daemon.prototype.onPlayerState = function (v) {
@@ -4133,7 +4221,7 @@ Daemon.prototype.onPlaybackError = function (v) {
         this.log('audio: underrun at ' + this.elapsed + (this.recovering ? ' while recovering' : this.paused ? ' while paused' : this.switching || this.headWait ? ' during the head -> full switch' : ' while the file restarts') + ', ignored');
         return undefined;
     }
-    if (this.head && !this.fullReady) {
+    if (this.head && !this.fullReady && !(this.cur && this.cur.live)) {   // (a live's next file comes near its end: replay)
         this.log('audio: underrun on the head at ' + this.elapsed + ', waiting for audio.m4a');
         return this.waitFull(this.elapsed).catch((e) => this.log(e));
     }
@@ -4159,11 +4247,11 @@ Daemon.prototype.retryUnplayable = async function (msg) {
         await sleep(this.opts.unplayableWaitMs);
         // stopped, paused, a resume's replay or reconnected meanwhile
         if (gen !== this.gen || this.state !== 'playing' || this.paused || this.replayingNow() || this.audio.connId !== null) return;
-        if (this.fullReady && this.head) { // audio.m4a complete meanwhile: that one, the head goes
+        if (this.fullReady && this.head && !this.cur.live) { // audio.m4a complete meanwhile: that one, the head goes
             this.head = null;
             try { fs.unlinkSync(path.join(this.cur.dir, 'audio.head.m4a')); } catch (e) { /* gone */ }
         }
-        await this.startAudio(path.join(this.cur.dir, this.head ? 'audio.head.m4a' : 'audio.m4a'), gen);
+        await this.startAudio(this.audioFile(), gen);
     } catch (e) {
         if (gen === this.gen) { this.switching = false; await this.failPlayback(msg); }
         return;
@@ -4173,6 +4261,7 @@ Daemon.prototype.retryUnplayable = async function (msg) {
     }
     // (connected after a teardown had released: let it go too)
     if (gen !== this.gen && (this.state === 'error' || this.state === 'idle')) await this.audio.release().catch(() => undefined);
+    if (gen === this.gen && this.cur.live) return this.liveNext();
     if (gen === this.gen && this.head && this.fullReady && !this.paused) await this.switchToFull(); // audio.m4a came during the connect (onFullAudio skipped it)
 };
 Daemon.prototype.recover = async function () {

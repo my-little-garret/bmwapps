@@ -3,7 +3,7 @@
  * yt.js - MyTube's link to the car daemon driveview-d (ytd.js) and its playback state.
  *
  *   Ctl    the control socket /run/driveview-d/ctl.sock: JSON lines, reconnects every 2 s.
- *          App -> daemon: search{q} thumb{id} play{id,rect:"WxH",fill,noUpscale} pause resume seek{ms} stop quality{quality} fill{on} video{on} status
+ *          App -> daemon: search{q} thumb{id} play{id,rect:"WxH",fill,noUpscale,live} pause resume seek{ms} stop quality{quality} fill{on} video{on} status
  *                         auth_status auth sign_out feed{which:home|subs|wl|hist} channels channel{id} playlists playlist{id}
  *                         send_logs{app}: the service's recent log, redacted, to the developer
  *                         qr_log{app,log}: the service's log with the app's lines, redacted, for the QR codes (cap qrlog)
@@ -14,7 +14,7 @@
  *          Daemon -> app: (a played video is deleted from the car once stopped; a download stays until removed and
  *                         plays with no network)
  *                         results{q,items:[{id,title,channel,duration_s,meta?}]} thumb{id,w,h,rgba(base64)}: 160x90 or 320x180
- *                         state{state:idle|preparing|playing|paused|ended|error,pct,id,title} time{elapsed,total} error{msg}
+ *                         state{state:idle|preparing|playing|paused|ended|error,pct,id,title,live} time{elapsed,total (a live: 0)} error{msg}
  *                         auth{state:signed_out|code|signed_in|error,code,url,expires,msg}
  *                         feed{which,items,shelves?|error}: shelves [{title,items}] in the service's page order (0.1.6 on;
  *                         absent or [] = none); meta: ["125K views","1 day ago"] as the service words them
@@ -126,6 +126,7 @@ class Model {
         this.searchT = 0;
         this.state = 'idle'; this.pct = 0; this.id = null; this.title = ''; this.channel = '';
         this.elapsed = 0; this.total = 0;
+        this.live = false;           // a live broadcast plays (service 0.1.15): no length, no seeking, no download
         this.error = null;
         this.videoOn = true;         // what the daemon was last told
         this.wantVideo = false;      // player shown and parked
@@ -220,6 +221,7 @@ class Model {
             if (this.state !== 'error') this.error = null;
             if (this.state !== 'preparing') this.retry = 0;
             if (this.state === 'idle' || (was !== 'preparing' && this.state === 'preparing')) { this.elapsed = 0; this.total = 0; }
+            this.live = this.state !== 'idle' && m.live === true;   // (the service says it while it plays one)
             // a fresh ytdec starts with video on: tell it again where we are
             if (this.state === 'playing' && was !== 'playing' && was !== 'paused') { this.videoOn = null; this._video(); }
         } else if (m.ev === 'auth') {
@@ -407,10 +409,13 @@ class Model {
     play(id, rect, fill, it, o) {
         const r = it || this.item(id);
         this.id = id; this.title = r ? String(r.title || '') : ''; this.channel = r ? String(r.channel || '') : ''; this.state = 'preparing'; this.pct = 0; this.elapsed = 0; this.total = 0; this.error = null; this.retry = 0;
+        this.live = !!(r && r.live);
         this.resumeWait = true; this.resumed = null;
         this._changed();
-        // the account's own resume point (the tile's), used by the daemon when this car never played it
-        return this.send(Object.assign({ cmd: 'play', id, rect, fill: !!fill }, r && r.start_s > 0 ? { at: r.start_s * 1000 } : {}, o || {}));
+        // the account's own resume point (the tile's), used by the daemon when this car never played it; a live tile:
+        // live (no resume point looked up; the service says for sure once it has looked the video up)
+        return this.send(Object.assign({ cmd: 'play', id, rect, fill: !!fill }, r && r.start_s > 0 && !this.live ? { at: r.start_s * 1000 } : {},
+            this.live ? { live: true } : {}, o || {}));
     }
     /** Repeat: the service plays the video again from 0 at its end, nothing fetched again but a stream's video window
      *  (cap loop, 0.5.8; it holds for this connection: said again on each hello). False: an older service */
@@ -425,6 +430,7 @@ class Model {
     /** seek to ms (an Ask answer's moment), clamped into the video */
     seekTo(ms) {
         if (this.state !== 'playing' && this.state !== 'paused') return false;
+        if (this.live) return false;   // a live plays on from where it is
         if (this.total > 0) ms = Math.min(ms, Math.max(0, this.total - 1000));
         ms = Math.max(0, Math.round(ms));
         this.elapsed = ms;
@@ -758,7 +764,7 @@ class Model {
     _resumeTick(now) {
         if (!this.resumeWait || this.state !== 'playing') return;
         this.resumeWait = false;
-        if (this.elapsed > 10000) this.resumed = { id: this.id, ms: this.elapsed, until: now + 10000 };
+        if (this.elapsed > 10000 && !this.live) this.resumed = { id: this.id, ms: this.elapsed, until: now + 10000 };   // (a live resumes nowhere)
     }
     /** the resume notice to show now, or null */
     resumedNow(now) {
@@ -779,6 +785,7 @@ class Model {
     download(id, quality) {
         if (!this.can('download') || !isVid(id)) return false;
         const r = this.item(id) || (id === this.id ? { title: this.title, channel: this.channel } : {});
+        if (r.live || (id === this.id && this.live)) return false;   // a live broadcast has no file to keep
         const total = id === this.id && this.total > 0 ? Math.round(this.total / 1000) : null;
         return this.send(Object.assign({ cmd: 'download', id, meta: { title: r.title || '', channel: r.channel || '', duration_s: r.duration_s || total } }, quality ? { quality } : {}));
     }

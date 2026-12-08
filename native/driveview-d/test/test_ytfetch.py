@@ -802,12 +802,20 @@ def vfmt(fid, proto, h):
 
 
 class Playable(unittest.TestCase):
-    def test_live_and_hls_only_get_a_plain_reason(self):
+    def test_live_upcoming_and_hls_only_get_a_plain_reason(self):
         https, hls = vfmt('v', 'https', 720), vfmt('h', 'm3u8_native', 720)
         self.assertIsNone(ytfetch.unplayable({'formats': [https, hls]}))
-        for live in ('is_live', 'is_upcoming', 'post_live'):
-            self.assertEqual(ytfetch.unplayable({'live_status': live, 'formats': [https]}),
-                             "Live videos can't be played yet")
+        for live, why in (('is_upcoming', "This live stream hasn't started yet"),
+                          ('post_live', 'This live stream just ended: YouTube is still processing it')):
+            self.assertEqual(ytfetch.unplayable({'live_status': live, 'formats': [https]}), why)
+        # a live plays from its HLS formats (0.1.15): an H.264 video and an audio-only one
+        aud = {'format_id': '234', 'url': 'https://example.invalid/a', 'protocol': 'm3u8_native', 'vcodec': 'none',
+               'acodec': None, 'format_note': 'Default, high'}
+        self.assertIsNone(ytfetch.unplayable({'live_status': 'is_live', 'formats': [hls, aud]}))
+        self.assertTrue(ytfetch.usable({'live_status': 'is_live', 'formats': [hls, aud]}))
+        self.assertEqual(ytfetch.unplayable({'live_status': 'is_live', 'formats': [https, hls]}),
+                         'YouTube offers this live stream in no format MyTube can play')
+        self.assertFalse(ytfetch.usable({'live_status': 'is_live', 'formats': [https, hls]}))
         self.assertIn("can't play", ytfetch.unplayable({'formats': [hls]}))
         self.assertEqual(ytfetch.unplayable({'formats': [dict(https, vcodec='vp09')]}), 'YouTube offers this video in no format MyTube can play')
         vp9 = dict(https, vcodec='vp9', ext='webm')

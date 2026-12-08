@@ -1933,6 +1933,120 @@ async function main() {
         assert.strictEqual(ours().length, 0);
     });
 
+    // ---- a live broadcast (0.1.15): a chain of audio files from ytfetch.py, each a head the next one replaces
+    const liveFiles = () => called('playFile').map((x) => path.basename(x.a.path));
+    const posOf = (id) => { try { return JSON.parse(fs.readFileSync(path.join(cache, 'positions.json'), 'utf8'))[id]; } catch (e) { return undefined; } };
+
+    await t('live: its first audio file plays as a head; state says live, time has no length, a seek does nothing, no place kept', async () => {
+        const id = 'FFFFFFFFFL1';
+        const pl = await headPlay(id, 'live');
+        assert.strictEqual(pl.live, true);
+        assert.deepStrictEqual(liveFiles(), ['audio.live.0.m4a']);
+        assert.deepStrictEqual(d.head, { ms: 60000 });
+        assert.ok(!JSON.parse(fs.readFileSync(ctl + '.log', 'utf8')).argv.includes('--start-ms'));
+        c.clear();
+        tick(20000);
+        assert.deepStrictEqual(await c.waitFor((x) => x.ev === 'time'), { ev: 'time', elapsed: 20000, total: 0 });
+        c.send({ cmd: 'seek', ms: 5000 });
+        await sleep(200);
+        assert.strictEqual(called('setTime').length, 0);
+        assert.ok(!ytdecIns().some((l) => /^in seek/.test(l)), ytdecIns().join());
+        await stopIdle();
+        assert.strictEqual(posOf(id), undefined);
+    });
+
+    await t('live: the next file near the end of the one playing: playFile it, setTime at the clock; its end is the head now', async () => {
+        await headPlay('FFFFFFFFFL2', 'live');
+        tick(50000);
+        await sleep(100);
+        c.clear();
+        fs.writeFileSync(ctl, 'live1');
+        await waitUntil(() => called('setTime').length === 1);
+        assert.deepStrictEqual(liveFiles(), ['audio.live.0.m4a', 'audio.live.1.m4a']);
+        const at = called('setTime')[0].a.newTimeElapsed;
+        assert.ok(at >= 50000 && at < 52000, 'at the clock: ' + at);
+        assert.deepStrictEqual(d.head, { ms: 120000 });
+        tick(65000);   // past the first file's end: no wait
+        await sleep(150);
+        assert.ok(!c.evs.some((x) => x.ev === 'state' && x.buffering === true), JSON.stringify(c.evs));
+        assert.strictEqual(d.elapsed, 65000);
+        assert.strictEqual(ours().length, 1);
+        await stopIdle();
+    });
+
+    await t('live: playback at the end of its file before the next: buffering, the player stopped; the next one starts there', async () => {
+        await headPlay('FFFFFFFFFL3', 'live');
+        c.clear();
+        tick(58600);
+        await c.waitFor((x) => x.ev === 'state' && x.buffering === true);
+        assert.deepStrictEqual(called('sendButtonEvent').map((x) => x.a.button), ['STOP']);
+        subs.playerState('PLAYER_STATE_STOP');
+        await sleep(100);
+        assert.strictEqual(d.state, 'playing');
+        assert.ok(!c.evs.some((x) => x.ev === 'state' && x.state === 'ended'));
+        fs.writeFileSync(ctl, 'live1');
+        await waitUntil(() => called('playFile').length === 2);
+        assert.strictEqual(liveFiles()[1], 'audio.live.1.m4a');
+        subs.currentItemTime({ elapsed: 300, total: 120000 });   // the new file's first tick: then the setTime
+        await waitUntil(() => called('setTime').length === 1);
+        assert.strictEqual(called('setTime')[0].a.newTimeElapsed, 58600);
+        assert.ok(!d.headWait && d.state === 'playing');   // (still buffering here: the fake's video ends at 12 s)
+        assert.deepStrictEqual(d.head, { ms: 120000 });
+        await stopIdle();
+    });
+
+    await t('live: the broadcast\'s last file (two at once: one switch after the other) has no head; its end is `ended`', async () => {
+        await headPlay('FFFFFFFFFL4', 'live');
+        tick(50000);
+        await sleep(100);
+        fs.writeFileSync(ctl, 'live2');
+        await waitUntil(() => called('setTime').length === 2);
+        assert.deepStrictEqual(liveFiles(), ['audio.live.0.m4a', 'audio.live.1.m4a', 'audio.live.2.m4a']);
+        assert.strictEqual(d.head, null);
+        subs.playerState('PLAYER_STATE_PLAY');
+        subs.currentItemTime({ elapsed: 148000, total: 150000 });
+        subs.playerState('PLAYER_STATE_STOP');
+        await c.waitFor((x) => x.ev === 'state' && x.state === 'ended');
+        assert.strictEqual(ours().length, 0);
+    });
+
+    await t('live: an underrun replays the file at the clock (no wait for a next file, which comes only near the end)', async () => {
+        await headPlay('FFFFFFFFFL6', 'live');
+        const was = d.opts.underrunWaitMs;
+        d.opts.underrunWaitMs = 60;
+        try {
+            tick(20000);
+            c.clear();
+            subs.playbackErrorEvent({ event: 'ITEM_BUFFER_UNDERRUN' });
+            await waitUntil(() => called('playFile').length === 2);
+            assert.strictEqual(liveFiles()[1], 'audio.live.0.m4a');
+            assert.ok(!d.headWait);
+            subs.currentItemTime({ elapsed: 300, total: 60000 });
+            await waitUntil(() => called('setTime').length === 1);
+            assert.strictEqual(called('setTime')[0].a.newTimeElapsed, 20000);
+        } finally { d.opts.underrunWaitMs = was; }
+        await stopIdle();
+    });
+
+    await t('live: its fetcher dying while playing plays the live again from its newest part (a new fetch), never a restream', async () => {
+        d.opts.fetchRetryMs = [500];
+        try {
+            await headPlay('FFFFFFFFFL5', 'live');
+            tick(20000);
+            const first = JSON.parse(fs.readFileSync(ctl + '.log', 'utf8')).pid;
+            c.clear();
+            fs.writeFileSync(ctl, 'error');
+            await sleep(250);   // (the fake reads it every 60 ms, says the error and exits)
+            fs.writeFileSync(ctl, 'live');
+            await waitUntil(() => JSON.parse(fs.readFileSync(ctl + '.log', 'utf8')).pid !== first, 4000);
+            const argv = JSON.parse(fs.readFileSync(ctl + '.log', 'utf8')).argv;
+            assert.ok(!argv.includes('--start-ms') && !argv.includes('--video-only'), argv.join(' '));
+            await c.waitFor((x) => x.ev === 'state' && x.state === 'playing' && x.live === true, 4000);
+            assert.ok(!c.evs.some((x) => x.ev === 'state' && x.state === 'error'), JSON.stringify(c.evs));
+        } finally { d.opts.fetchRetryMs = []; }
+        await stopIdle();
+    });
+
     // ---- account and feeds
     const authEv = (st) => (x) => x.ev === 'auth' && x.state === st;
     const readAcct = () => JSON.parse(fs.readFileSync(acct, 'utf8'));

@@ -14,6 +14,9 @@
 // go in <dir>. Its video events' ms start at from_ms (a spill: 0) (+5000, +12000). --video-only: no audio steps or files. Every stdin line after
 // the job (the daemon's "pos <ms>") is appended to <ctl>.stdin (emptied when a job starts). <ctl> "trim" while running: one
 // {ev:trim, ms:30000, bytes:1048576}. A done ends the process even with stdin open. <ctl>.slow: SIGTERM exits only after that many ms.
+// "live" at start (0.1.15): a live broadcast: meta live:true and no length, audio_head {ms 60000, file audio.live.0.m4a}, never
+// audio_ready; <ctl> "live1": audio_live {ms 120000, file audio.live.1.m4a}; "live2": also audio_live {ms 150000, file
+// audio.live.2.m4a, final: true}; "done": the broadcast's end as ytfetch.py says it (video renamed, done).
 const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
@@ -40,7 +43,7 @@ if (args[0] === 'extract') {
 const mode = () => { try { return fs.readFileSync(ctl, 'utf8').trim(); } catch (e) { return ''; } };
 const argOf = (n) => (args.indexOf(n) >= 0 ? args[args.indexOf(n) + 1] : undefined);
 const stream = args.indexOf('--stream') >= 0, videoOnly = args.indexOf('--video-only') >= 0;
-const start = mode(), withHead = (start === 'head' || start === 'hold') && !videoOnly, spill = stream && start === 'spill';
+const start = mode(), live = start === 'live', withHead = (start === 'head' || start === 'hold') && !videoOnly, spill = stream && start === 'spill';
 const fromMs = spill ? 0 : Number(argOf('--start-ms')) || 0;   // a spill fetches the whole video, from 0
 fs.writeFileSync(ctl + '.log', JSON.stringify({ argv: [ctl].concat(args), served: served, env: Object.keys(process.env), cwd: process.cwd(), uid: process.getuid(), pid: process.pid }));
 fs.writeFileSync(ctl + '.stdin', '');
@@ -51,16 +54,23 @@ try { behind = Number(fs.readFileSync(ctl + '.behind', 'utf8')) || behind; } cat
 try { const slow = Number(fs.readFileSync(ctl + '.slow', 'utf8')); if (slow > 0) process.on('SIGTERM', () => setTimeout(() => process.exit(143), slow)); } catch (e) { /* plain */ }
 if (spill) say({ ev: 'spill', why: 'test', dir: dir });
 if (stream && !served) readline.createInterface({ input: process.stdin }).on('line', stdinLine);   // (serve mode reads them already)
-let full = videoOnly, trimmed = false;
+let full = videoOnly || live, trimmed = false, liveSaid = 0;
+const liveFile = (n, ms, final) => { fs.writeFileSync(path.join(dir, 'audio.live.' + n + '.m4a'), 'l' + n); say(Object.assign({ ev: 'audio_live', ms: ms, bytes: 1, file: 'audio.live.' + n + '.m4a' }, final ? { final: true } : {})); };
 const audioReady = () => { full = true; fs.renameSync(path.join(dir, 'audio.m4a.part'), path.join(dir, 'audio.m4a')); say({ ev: 'audio_ready', bytes: 1 }); };
 const failStart = () => { if (start === 'fail') { say({ ev: 'error', msg: 'boom' }); process.exit(1); } if (start === 'dead') { say({ ev: 'error', msg: 'HTTP 403' }); process.exit(1); } if (start === 'gone') { say({ ev: 'error', msg: 'Video unavailable' }); process.exit(1); } if (start.indexOf('err:') === 0) { say({ ev: 'error', msg: start.slice(4) }); process.exit(1); } if (start === 'vp9' && args.indexOf('--avc1') < 0) { say({ ev: 'error', msg: 'vp9: laced block' }); process.exit(1); } };
 const steps = [
-    () => { fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ id: id, title: 'Fetched ' + id, channel: 'C', duration_s: 600 })); say({ ev: 'meta', title: 'Fetched ' + id, duration_s: 600 }); }
+    () => {
+        fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(Object.assign({ id: id, title: 'Fetched ' + id, channel: 'C', duration_s: live ? null : 600 }, live ? { live: true } : {})));
+        say(Object.assign({ ev: 'meta', title: 'Fetched ' + id, duration_s: live ? null : 600 }, live ? { live: true } : {}));
+    }
 ];
 if (stream && !spill) steps.push(() => { failStart(); if (!fs.existsSync(vdir)) fs.mkdirSync(vdir); say({ ev: 'stream', ahead_ms: 120000, behind_ms: behind, need: 5000000, video_bytes: 20000000, from_ms: fromMs, fragment: Math.floor(fromMs / 4000) + 1, fragments: 150, dir: vdir, stored: ram ? 'ram' : 'flash', codec: 'h264' }); });
 if (!videoOnly) steps.push(
     () => { failStart(); fs.writeFileSync(path.join(dir, 'audio.m4a.part'), 'a'); say({ ev: 'audio', pct: 50 }); },
-    () => { if (withHead) { fs.writeFileSync(path.join(dir, 'audio.head.m4a'), 'h'); say({ ev: 'audio_head', ms: 60000, bytes: 1 }); } else audioReady(); });
+    () => {
+        if (live) { fs.writeFileSync(path.join(dir, 'audio.live.0.m4a'), 'l0'); say({ ev: 'audio_head', ms: 60000, bytes: 1, file: 'audio.live.0.m4a' }); }
+        else if (withHead) { fs.writeFileSync(path.join(dir, 'audio.head.m4a'), 'h'); say({ ev: 'audio_head', ms: 60000, bytes: 1 }); } else audioReady();
+    });
 else steps.push(failStart);
 steps.push(
     () => { fs.writeFileSync(path.join(vdir, 'index.bin'), 'i'); fs.writeFileSync(path.join(vdir, 'video.h264.part'), 'v'); say({ ev: 'video', ms: fromMs + 5000, frames: 150, bytes: 1, pct: 8 }); },
@@ -71,6 +81,8 @@ const t = setInterval(() => {
     const m = mode();
     if (!full && (start === 'head' || m === 'full' || m === 'done')) audioReady();
     if (m === 'trim' && !trimmed) { trimmed = true; say({ ev: 'trim', ms: 30000, bytes: 1048576 }); }
+    if (live && (m === 'live1' || m === 'live2') && liveSaid < 1) { liveSaid = 1; liveFile(1, 120000); }
+    if (live && m === 'live2' && liveSaid < 2) { liveSaid = 2; liveFile(2, 150000, true); }
     if (m === 'done') { fs.renameSync(path.join(vdir, 'video.h264.part'), path.join(vdir, 'video.h264')); say({ ev: 'done' }); clearInterval(t); process.stdin.destroy(); }
     if (m === 'error' || m === 'dead') { say({ ev: 'error', msg: 'HTTP 403' }); process.exit(1); }
     return undefined;

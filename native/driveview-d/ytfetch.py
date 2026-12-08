@@ -13,6 +13,8 @@
 fetch writes <dir>/meta.json, audio.m4a, video.h264 (+ .part while running) and index.bin, and prints
 one JSON event per line on stdout: meta, audio, audio_head, audio_ready, video, done | error (then exit 1).
 audio_head {ms, bytes}: <dir>/audio.head.m4a is a complete MP4 of the audio's first ms, before audio.m4a.
+A live broadcast (meta live: true, --stream only): audio_head {ms, bytes, file}, then audio_live {ms, bytes, file[, final]}
+(<dir>/audio.live.<n>.m4a, each from 0; see fetch_live), never audio_ready.
 Video: VP9 (webm, profile 0) when there is one at the height step, else H.264; --avc1: H.264 only. A VP9 video.h264
 holds raw VP9 frames and index.bin says so (codec "VP9 " at offset 20; zero = H.264). A VP9 stream it cannot read is
 error "vp9: ..." (the daemon fetches again with --avc1).
@@ -74,13 +76,16 @@ def playable_codec(f, avc1=False):
     return vc.startswith('avc1') or (not avc1 and vc == 'vp9' and f.get('ext') == 'webm')
 
 
-LIVE = ('is_live', 'is_upcoming', 'post_live')  # YouTube offers these as HLS only, until the live is processed
-
-
 def unplayable(info, avc1=False):
-    """Why this video can't be played, shown to the user as is; None when it can."""
-    if info.get('is_live') or info.get('live_status') in LIVE:
-        return "Live videos can't be played yet"
+    """Why this video can't be played, shown to the user as is; None when it can. A live broadcast plays from its
+    HLS formats (fetch_live, below); one not started yet, or just ended and not processed yet, has none to play."""
+    st = info.get('live_status')
+    if st == 'is_upcoming':
+        return "This live stream hasn't started yet"
+    if st == 'post_live':
+        return 'This live stream just ended: YouTube is still processing it'
+    if is_live(info):
+        return None if live_formats(info)[0] else 'YouTube offers this live stream in no format MyTube can play'
     fs = [f for f in info.get('formats') or [] if playable_codec(f, avc1)]
     if not fs:
         return 'YouTube offers this video in no format MyTube can play'
@@ -1657,6 +1662,8 @@ PLAYER_SKIP = ['hls', 'dash']
 
 
 def usable(info, avc1=False):
+    if is_live(info):
+        return live_formats(info)[0] is not None
     fs = info.get('formats') or []
     return (any(playable_codec(f, avc1) and f.get('protocol') in (None, 'https') for f in fs)
             and any(f.get('ext') == 'm4a' and f.get('vcodec') == 'none' for f in fs))
@@ -1687,6 +1694,14 @@ def extract_once(yt_dlp, a, url):
             info = yt_dlp.YoutubeDL(p).extract_info(url, download=False, process=False)
             if usable(info, a.avc1):
                 return info
+            if info.get('live_status') in ('is_upcoming', 'post_live'):
+                return info   # nothing to play yet: unplayable says why
+            if is_live(info):   # a live's formats are HLS only, skipped above: asked again with them (~1.6 s)
+                p['extractor_args'] = {'youtube': {'player_client': PLAYER_CLIENTS,
+                                                   'skip': [s for s in PLAYER_SKIP if s != 'hls']}}
+                info = yt_dlp.YoutubeDL(p).extract_info(url, download=False, process=False)
+                if usable(info, a.avc1):
+                    return info
         except Exception:  # noqa: BLE001 - fall back to the default clients
             pass
     return yt_dlp.YoutubeDL(ydl_params(a, None)).extract_info(url, download=False, process=False)
@@ -1893,6 +1908,15 @@ def plan_stream(a, yt_dlp, url, yv, info):
         return None
     bps = max(1, int(fv['filesize'] / dur))
     w.ahead, w.behind = window_ms(ahead, behind, bps)
+    st = window_store(a, w, bps)
+    if st is None:
+        return None
+    return dict(st, w=w, src=src, lay=lay)
+
+
+def window_store(a, w, bps):
+    """Where the window (w's ahead + behind at bps bytes/s) goes: {punch, need, dir, ram, ram_why}, or None (a spill
+    event says why: no hole punching even on flash)."""
     need = int(bps * (w.ahead + w.behind) // 1000 + 3 * VIDEO_CHUNK + RAM_FLOOR)
     punch, vdir, ram_why = punch_fn(), None, None
     if not a.video_dir:
@@ -1913,8 +1937,7 @@ def plan_stream(a, yt_dlp, url, yv, info):
         if not can_punch(vdir, punch):
             emit(ev='spill', why='no hole punching on ' + vdir, dir=a.dir)
             return None
-    return {'w': w, 'src': src, 'lay': lay, 'punch': punch, 'need': need, 'dir': vdir, 'ram': vdir == a.video_dir,
-            'ram_why': ram_why}
+    return {'punch': punch, 'need': need, 'dir': vdir, 'ram': vdir == a.video_dir, 'ram_why': ram_why}
 
 
 def fetch_stream(a, meta, plan, audio_thread, done_a):
@@ -1972,6 +1995,828 @@ def fetch_stream(a, meta, plan, audio_thread, done_a):
     return 0
 
 
+# ---------------------------------------------------------------- live streams (service 0.1.15)
+# A live broadcast's formats are HLS only (m3u8_native): the video an MPEG-TS of H.264 alone, the audio packed ADTS AAC
+# (an ID3 tag with the segment's 90 kHz timestamp, then ADTS frames), in segments of a few seconds (1 s on 2026-12-08,
+# with an hour of DVR). Every segment URL carries its number (/sq/N/): the media playlist is read once (gzip: ~70 KB
+# for that hour, 5 MB plain) for one URL per format, and the segments are then asked for by number. googlevideo holds a
+# request for a segment not made yet until it is (X-Head-Seqnum: the newest), so following the edge needs no polling.
+# Playback starts LIVE_LAG_MS behind the newest segment; ms 0 is that segment's first video frame. The video goes into
+# the WP8 window as a streamed video does (punched behind; video.h264.part renamed only when the broadcast ends:
+# ytdec's eof). The car's player plays only whole files, so the audio is a chain of plain MP4s audio.live.<n>.m4a, each
+# from 0 to as far as it is fetched; its part more than LIVE_BACK_MS before playback is silent frames (as many: the
+# player's times stay the stream's, at ~0.7 MB an hour of silence). The first is the head (audio_head {ms, file}); the
+# next (audio_live {ms, file}) comes once playback is LIVE_SWITCH_MS from the last one's end, and ytd.js switches to
+# it at its clock as it does from the head to the whole file. The end of the broadcast: the last file (final: true),
+# the video's eof, done.
+LIVE_LAG_MS = 60000          # playback starts this far behind the newest segment (the DVR window permitting)
+LIVE_SWITCH_MS = 12000       # a new audio file once playback is this close to the last one's end ...
+LIVE_GAIN_MS = 15000         # ... and it adds at least this (or playback is LIVE_LATE_MS from the end: whatever it adds)
+LIVE_LATE_MS = 4000
+LIVE_BACK_MS = 8000          # a new file's real audio starts this far before playback (silent frames before)
+LIVE_KEEP_MS = 30000         # audio frames kept in memory behind that
+LIVE_AHEAD_MS = 240000       # audio fetched at most this far past playback (paused: it waits there)
+LIVE_SKIP_MS = 10000         # the video this far behind playback (the link was gone): on from playback's segment
+LIVE_POLL_S = 25             # a request for a segment not made yet: googlevideo holds it, up to this
+LIVE_END_TRIES = 3           # no segment this many times in a row: the playlist is read again (its end, or the DVR's)
+LIVE_AUDIO_CONNS = 4         # the audio before the edge, at the start: in parallel (~60 small requests)
+SQ_RE = re.compile(r'/sq/(\d+)/')
+PTS_WRAP = 1 << 33
+AAC_RATES = (96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350)
+# AAC-LC raw frames that decode to 1024 zero samples: an SCE (mono) / a CPE (stereo), global gain 0, no bands, END
+SILENT_AAC = {1: bytes.fromhex('00000007'), 2: bytes.fromhex('2000000000000e')}
+
+
+class LiveEnded(Exception):
+    """the broadcast ended: no segment past the last one"""
+
+
+class LiveGone(OSError):
+    """the segment asked for is no longer kept (behind the broadcast's DVR window)"""
+
+
+class LiveMissing(Exception):
+    """a segment the playlist lists that googlevideo keeps refusing (404): skipped (the audio's timeline fills it)"""
+
+
+def is_live(info):
+    return info.get('live_status') == 'is_live' or (info.get('is_live') and info.get('live_status') is None)
+
+
+def live_formats(info, h=720):
+    """(video, audio) HLS formats of a live: H.264 at the height step (video_fmt's order: up to 30 fps first), and the
+    best AAC (the original language, then YouTube's "high"); (None, None) when either is missing."""
+    fs = [f for f in info.get('formats') or [] if f.get('protocol') in ('m3u8_native', 'm3u8') and f.get('url')]
+    vs = [f for f in fs if (f.get('vcodec') or '').startswith('avc1') and f.get('height')]
+    lo, v = h * 9 // 10, None
+    for ok in (lambda f: lo <= f['height'] <= h and (f.get('fps') or 30) <= 30,
+               lambda f: f['height'] <= h and (f.get('fps') or 30) <= 30, lambda f: f['height'] <= h):
+        c = [f for f in vs if ok(f)]
+        if c:
+            v = max(c, key=lambda f: (f['height'], -(f.get('fps') or 30), f.get('tbr') or 0))
+            break
+    if v is None and vs:
+        v = min(vs, key=lambda f: (f['height'], f.get('fps') or 30))   # all above h: the smallest
+    aus = [f for f in fs if f.get('vcodec') == 'none' and (f.get('acodec') in (None, 'none') or
+                                                          str(f.get('acodec')).startswith('mp4a'))]
+    note = lambda f: str(f.get('format_note') or '').lower()   # noqa: E731
+    au = max(aus, key=lambda f: ('original' in note(f), 'high' in note(f), f.get('tbr') or 0, f.get('format_id') == '234'),
+             default=None)
+    return (v, au) if v and au else (None, None)
+
+
+def _ts_pts(b):
+    return ((b[0] >> 1) & 7) << 30 | b[1] << 22 | (b[2] >> 1) << 15 | b[3] << 7 | b[4] >> 1
+
+
+def ts_video(b):
+    """The H.264 access units of one MPEG-TS segment: [(pts 90 kHz, Annex-B bytes)], in decode order (one PES each).
+    PAT and PMT are read from the segment (each segment has its own)."""
+    if len(b) < 188 or b[0] != 0x47:
+        raise ValueError('live video: not an MPEG-TS segment')
+    pmt = vpid = None
+    out, cur = [], None
+    for o in range(0, len(b) - 187, 188):
+        p = b[o:o + 188]
+        if p[0] != 0x47:
+            raise ValueError(f'live video: lost TS sync at {o}')
+        pusi, pid, afc = p[1] & 0x40, (p[1] & 31) << 8 | p[2], p[3] >> 4 & 3
+        i = 4 + (1 + p[4] if afc & 2 else 0)
+        if not afc & 1 or i >= 188:
+            continue
+        pl = p[i:]
+        if pid == 0 and pusi:
+            t = pl[1 + pl[0]:]
+            pmt = (t[10] & 31) << 8 | t[11]
+        elif pid == pmt and pusi:
+            t = pl[1 + pl[0]:]
+            end, j = 3 + ((t[1] & 15) << 8 | t[2]) - 4, 12 + ((t[10] & 15) << 8 | t[11])
+            while j + 5 <= end:
+                if t[j] == 0x1b and vpid is None:   # H.264
+                    vpid = (t[j + 1] & 31) << 8 | t[j + 2]
+                j += 5 + ((t[j + 3] & 15) << 8 | t[j + 4])
+        elif pid == vpid and vpid is not None:
+            if pusi:
+                if cur:
+                    out.append((cur[0], bytes(cur[1])))
+                if pl[:3] != b'\0\0\1' or not pl[7] & 0x80:
+                    raise ValueError('live video: a PES with no timestamp')
+                cur = [_ts_pts(pl[9:14]), bytearray(pl[9 + pl[8]:])]
+            elif cur:
+                cur[1] += pl
+    if cur:
+        out.append((cur[0], bytes(cur[1])))
+    if vpid is None:
+        raise ValueError('live video: no H.264 stream in the segment')
+    return out
+
+
+def nal_units(au):
+    """(type, NAL bytes without the start code) of an Annex-B access unit"""
+    starts, i = [], 0
+    while (j := au.find(b'\0\0\1', i)) >= 0:
+        starts.append(j + 3)
+        i = j + 3
+    out = []
+    for k, s in enumerate(starts):
+        e = starts[k + 1] - 3 if k + 1 < len(starts) else len(au)
+        if k + 1 < len(starts) and e > s and au[e - 1] == 0:
+            e -= 1   # (a 4-byte start code's leading zero)
+        if e > s:
+            out.append((au[s] & 31, au[s:e]))
+    return out
+
+
+class _Bits:
+    def __init__(self, b):
+        self.b, self.i = b, 0
+
+    def u(self, n):
+        v = 0
+        for _ in range(n):
+            v = v << 1 | (self.b[self.i >> 3] >> (7 - (self.i & 7)) & 1)
+            self.i += 1
+        return v
+
+    def ue(self):
+        z = 0
+        while self.u(1) == 0:
+            z += 1
+            if z > 31:
+                raise ValueError('bad exp-Golomb code')
+        return (1 << z) - 1 + self.u(z)
+
+    def se(self):
+        k = self.ue()
+        return (k + 1) // 2 if k & 1 else -(k // 2)
+
+
+def sps_size(nal):
+    """(width, height) an H.264 SPS NAL says (cropping applied)"""
+    rbsp = re.sub(b'\0\0\3', b'\0\0', bytes(nal[1:]))
+    r = _Bits(rbsp)
+    profile = r.u(8)
+    r.u(16)
+    r.ue()
+    chroma = 1
+    if profile in (100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135):
+        chroma = r.ue()
+        if chroma == 3:
+            r.u(1)
+        r.ue()
+        r.ue()
+        r.u(1)
+        if r.u(1):
+            for k in range(8 if chroma != 3 else 12):
+                if r.u(1):
+                    last = nxt = 8
+                    for _ in range(16 if k < 6 else 64):
+                        if nxt:
+                            nxt = (last + r.se() + 256) % 256
+                        last = nxt or last
+    r.ue()
+    poc = r.ue()
+    if poc == 0:
+        r.ue()
+    elif poc == 1:
+        r.u(1)
+        r.se()
+        r.se()
+        for _ in range(r.ue()):
+            r.se()
+    r.ue()
+    r.u(1)
+    w_mb, h_mu = r.ue() + 1, r.ue() + 1
+    frames_only = r.u(1)
+    if not frames_only:
+        r.u(1)
+    r.u(1)
+    w, h = w_mb * 16, h_mu * 16 * (2 - frames_only)
+    if r.u(1):
+        cl, cr, ct, cb = r.ue(), r.ue(), r.ue(), r.ue()
+        cx, cy = (2, 2) if chroma == 1 else (2, 1) if chroma == 2 else (1, 1)
+        w -= (cl + cr) * cx
+        h -= (ct + cb) * cy * (2 - frames_only)
+    return w, h
+
+
+def adts_frames(b, i=0):
+    """(object type, rate index, channels, [raw AAC frames]) of the ADTS frames in b from i"""
+    cfg, out = None, []
+    while i + 7 <= len(b):
+        h = b[i:i + 7]
+        if h[0] != 0xff or h[1] & 0xf6 != 0xf0:
+            raise ValueError(f'live audio: no ADTS sync at {i}')
+        n = (h[3] & 3) << 11 | h[4] << 3 | h[5] >> 5
+        hl = 7 if h[1] & 1 else 9
+        if h[6] & 3:
+            raise ValueError('live audio: ADTS frames of several raw blocks')
+        if n < hl or i + n > len(b):
+            break   # (a cut frame at the end)
+        c = ((h[2] >> 6) + 1, h[2] >> 2 & 15, (h[2] & 1) << 2 | h[3] >> 6)
+        cfg = cfg or c
+        if c == cfg:
+            out.append(b[i + hl:i + n])
+        i += n
+    return cfg, out
+
+
+def packed_audio(b):
+    """(90 kHz timestamp or None, the ADTS config, [raw frames]) of a packed-audio segment (ID3 + ADTS)"""
+    pts, i = None, 0
+    if b[:3] == b'ID3':
+        size = (b[6] & 127) << 21 | (b[7] & 127) << 14 | (b[8] & 127) << 7 | (b[9] & 127)
+        j, end = 10, 10 + size
+        while j + 10 <= end:
+            fid, fs = b[j:j + 4], struct.unpack_from('>I', b, j + 4)[0]
+            fr = b[j + 10:j + 10 + fs]
+            if fid == b'PRIV' and fr.startswith(b'com.apple.streaming.transportStreamTimestamp\0') and len(fr) >= 53:
+                pts = struct.unpack('>Q', fr[-8:])[0] & (PTS_WRAP - 1)
+            if not fs:
+                break
+            j += 10 + fs
+        i = end
+    cfg, frames = adts_frames(b, i)
+    return pts, cfg, frames
+
+
+def aac_stsd(rate, channels, asc, bitrate):
+    """an stsd with one mp4a sample entry (its esds carrying the AudioSpecificConfig)"""
+    def desc(tag, body):
+        return bytes([tag, len(body)]) + body
+    dec = desc(4, bytes([0x40, 0x15]) + struct.pack('>I', 6144)[1:] + struct.pack('>II', bitrate, bitrate) + desc(5, asc))
+    esds = full(b'esds', 0, desc(3, struct.pack('>HB', 1, 0) + dec + desc(6, b'\2')))
+    mp4a = box(b'mp4a', b'\0' * 6, struct.pack('>H', 1), b'\0' * 8, struct.pack('>HHHH', channels, 16, 0, 0),
+               struct.pack('>I', rate << 16 if rate < 65536 else 0), esds)
+    return full(b'stsd', 0, struct.pack('>I', 1), mp4a)
+
+
+def live_m4a(dst, rate, channels, asc, silent, frames, udta=b''):
+    """A plain MP4 of `silent` silent frames then `frames` (raw AAC, 1024 samples each): (bytes, ms)"""
+    sil = SILENT_AAC[channels]
+    sizes = [len(sil)] * silent + [len(f) for f in frames]
+    if not sizes:
+        raise ValueError('live audio: no frames')
+    chunks = [c for c in ((0, silent), (0, len(frames))) if c[1]]
+    kbps = sum(len(f) for f in frames) * 8 * rate // max(1, 1024 * len(frames))
+    stsd = aac_stsd(rate, channels, asc, kbps)
+    ftyp = box(b'ftyp', b'M4A ', struct.pack('>I', 0x200), b'M4A isomiso2')
+    durs = [1024] * len(sizes)
+    head = len(ftyp) + len(flat_moov(rate, stsd, durs, sizes, chunks, [0] * len(chunks), udta)) + 8
+    offsets = [head] if len(chunks) == 1 else [head, head + len(sil) * silent]
+    moov = flat_moov(rate, stsd, durs, sizes, chunks, offsets, udta)
+    body = sum(sizes)
+    with open(dst + '.part', 'wb') as g:
+        g.write(ftyp + moov + struct.pack('>I4s', body + 8, b'mdat'))
+        if silent:
+            g.write(sil * silent)
+        g.write(b''.join(frames))
+    os.replace(dst + '.part', dst)
+    return os.path.getsize(dst), len(sizes) * 1024 * 1000 // rate
+
+
+class LiveTrack:
+    """One format of a live: its segments by number, each thread on its own kept connection. get() tries again for as
+    long as ytd.js is there (backing off to 15 s), and a 403/410 looks the video up again (refresh) for new URLs; a
+    segment not made yet is waited for (googlevideo holds the request), its end found in the playlist."""
+
+    def __init__(self, f, window, refresh=None, timeout=LIVE_POLL_S):
+        self.fid, self.url, self.headers = f.get('format_id'), f['url'], dict(f.get('http_headers') or {})
+        self.window, self.refresh_fn, self.timeout = window, refresh, timeout
+        self.ctx = tls_ctx()
+        self.local = threading.local()
+        self.lock = threading.Lock()
+        self.down = 0
+        self.dry = 0
+        self.head = None            # the newest segment googlevideo said (X-Head-Seqnum)
+        self.requests = 0
+        self.read_playlist()
+
+    def read_playlist(self):
+        req = urllib.request.Request(self.url, headers=dict(self.headers, **{'Accept-Encoding': 'gzip'}))
+        with urllib.request.urlopen(req, timeout=20, context=self.ctx) as r:
+            t = r.read()
+            if r.headers.get('Content-Encoding') == 'gzip':
+                import gzip
+                t = gzip.decompress(t)
+        t = t.decode('utf-8', 'replace')
+        urls = [x.strip() for x in t.splitlines() if x.startswith('http')]
+        sqs = [int(m.group(1)) for m in (SQ_RE.search(u) for u in urls) if m]
+        if not urls or len(sqs) != len(urls):
+            raise ValueError('live: a playlist with no numbered segments')
+        durs = [float(x[8:].split(',')[0]) for x in t.splitlines() if x.startswith('#EXTINF:')]
+        with self.lock:
+            self.tpl, self.first, self.last = urls[-1], sqs[0], sqs[-1]
+            self.ended = '#EXT-X-ENDLIST' in t
+            self.seg_ms = round(1000 * sorted(durs)[len(durs) // 2]) if durs else 1000
+
+    def seg_url(self, sq):
+        with self.lock:
+            return SQ_RE.sub(f'/sq/{sq}/', self.tpl, count=1)
+
+    def _conn(self, u, fresh):
+        c = getattr(self.local, 'conn', None)
+        if c is not None and (fresh or self.local.to != (u.scheme, u.netloc)):
+            self._close()
+            c = None
+        if c is None:
+            cls = http.client.HTTPSConnection if u.scheme == 'https' else http.client.HTTPConnection
+            kw = {'context': self.ctx} if u.scheme == 'https' else {}
+            c = self.local.conn = cls(u.hostname, u.port, timeout=self.timeout, **kw)
+            self.local.to = (u.scheme, u.netloc)
+            return c, False
+        return c, True
+
+    def _close(self):
+        c = getattr(self.local, 'conn', None)
+        self.local.conn = None
+        if c is not None:
+            try:
+                c.close()
+            except OSError:
+                pass
+
+    def _once(self, sq):
+        url = self.seg_url(sq)
+        for _ in range(5):   # redirects
+            u = urllib.parse.urlsplit(url)
+            target = (u.path or '/') + ('?' + u.query if u.query else '')
+            for fresh in (False, True):
+                c, reused = self._conn(u, fresh)
+                try:
+                    c.request('GET', target, headers=self.headers)
+                    r = c.getresponse()
+                    break
+                except (OSError, http.client.HTTPException):
+                    self._close()
+                    if not reused:
+                        raise
+            self.requests += 1
+            if r.status in (301, 302, 303, 307, 308) and r.getheader('Location'):
+                r.read()
+                self._close()
+                url = urllib.parse.urljoin(url, r.getheader('Location'))
+                continue
+            h = r.getheader('X-Head-Seqnum')
+            if h and h.isdigit():
+                self.head = max(self.head or 0, int(h))
+            try:
+                body = r.read()
+            except BaseException:
+                self._close()
+                raise
+            if r.will_close:
+                self._close()
+            if r.status != 200:
+                raise HTTPStatus(r.status)
+            return body
+        self._close()
+        raise OSError('too many redirects')
+
+    def refresh(self):
+        f = self.refresh_fn(self.fid)   # (LiveEnded when the lookup says it is over)
+        self.url, self.headers = f['url'], dict(f.get('http_headers') or self.headers)
+        self.read_playlist()
+
+    def check_end(self, sq):
+        """after LIVE_END_TRIES misses: the playlist again; LiveEnded past its end, LiveGone before its start"""
+        try:
+            self.read_playlist()
+        except urllib.error.HTTPError as e:
+            if e.code in REFRESH_ON and self.refresh_fn:
+                self.refresh()
+            else:
+                raise
+        if self.ended and sq > self.last:
+            raise LiveEnded()
+        if sq < self.first - 2:
+            raise LiveGone(f'segment {sq} is no longer kept (the stream keeps {self.first} on)')
+
+    def get(self, sq):
+        """segment sq's bytes; LiveMissing for one the playlist lists that is refused twice LIVE_END_TRIES times"""
+        misses = checks = 0
+        while True:
+            try:
+                out = self._once(sq)
+                if self.down:
+                    emit(ev='net', ok=True, tries=self.down)
+                    self.down = 0
+                self.dry = 0
+                return out
+            except (LiveEnded, LiveGone):
+                raise
+            except HTTPStatus as x:
+                why = f'HTTP {x.code}'
+                if self.window.gone:
+                    raise OSError('ytd.js closed the position feed')
+                if x.code in (403, 410) and self.refresh_fn:
+                    if self.dry >= REFRESH_MAX:
+                        raise OSError(f'{why} after {self.dry} new lookups')
+                    self.dry += 1
+                    try:
+                        self.refresh()
+                        if self.dry == 1:
+                            continue
+                    except (LiveEnded, LiveGone):
+                        raise
+                    except Exception as r:  # noqa: BLE001 - the lookup needs the link too: tried again below
+                        why += f'; lookup again: {r}'
+                elif x.code in (204, 404):   # not made (the end?), no longer kept, or missing
+                    misses += 1
+                    if misses >= LIVE_END_TRIES:
+                        misses = 0
+                        try:
+                            self.check_end(sq)
+                            checks += 1
+                        except (LiveEnded, LiveGone):
+                            raise
+                        except Exception as r:  # noqa: BLE001
+                            why += f'; playlist: {r}'
+                        if checks >= 2 and sq <= self.last:   # listed, yet refused: on without it
+                            raise LiveMissing(f'segment {sq}: {why}')
+            except (socket.timeout, TimeoutError) as x:
+                # held past LIVE_POLL_S: not made yet, or the broadcast ended
+                self._close()
+                misses += 1
+                if misses >= LIVE_END_TRIES:
+                    misses = 0
+                    try:
+                        self.check_end(sq)
+                    except (LiveEnded, LiveGone):
+                        raise
+                    except Exception:  # noqa: BLE001 - the link: the backoff below
+                        pass
+                if self.head is None or sq > self.head:
+                    continue
+                why = str(x) or 'timed out'
+            except (OSError, http.client.HTTPException) as x:
+                why = str(x) or type(x).__name__
+            if self.window.gone:
+                raise OSError('ytd.js closed the position feed')
+            self.down += 1
+            if self.down == 1:
+                emit(ev='net', ok=False, msg=why[-200:])
+            wait = NET_BACKOFF[min(self.down - 1, len(NET_BACKOFF) - 1)]
+            with self.window.cv:
+                if not self.window.gone:
+                    self.window.cv.wait(wait)
+
+
+def ordered(get, sqs, conns):
+    """get(sq) for each of sqs with conns threads, yielded in order as (sq, result); the first error is raised"""
+    sqs = list(sqs)
+    res, errs, cv, it = {}, [], threading.Condition(), iter(sqs)
+
+    def worker():
+        while True:
+            with cv:
+                if errs:
+                    return
+                sq = next(it, None)
+            if sq is None:
+                return
+            try:
+                b = get(sq)
+            except BaseException as e:  # noqa: BLE001 - handed to the consumer
+                with cv:
+                    errs.append(e)
+                    cv.notify_all()
+                return
+            with cv:
+                res[sq] = b
+                cv.notify_all()
+
+    for _ in range(max(1, min(conns, len(sqs)))):
+        threading.Thread(target=worker, daemon=True).start()
+    for sq in sqs:
+        with cv:
+            while sq not in res and not errs:
+                cv.wait()
+            if sq not in res:
+                raise errs[0]
+            b = res.pop(sq)
+        yield sq, b
+
+
+class LiveClock:
+    """90 kHz timestamps -> ms from the base (the first video frame). Per track: a segment more than 3 s off where the
+    track's last one and the numbers between put it (an encoder restart: its timestamps jump) is moved there, and the
+    track keeps that shift (both tracks jump alike, so they stay together)."""
+
+    def __init__(self, base_pts, seg_ms):
+        self.base, self.seg_ms = base_pts, seg_ms
+        self.shift, self.last = {}, {}
+
+    def ms(self, pts):
+        d = (pts - self.base) % PTS_WRAP
+        return (d - PTS_WRAP if d > PTS_WRAP // 2 else d) / 90.0
+
+    def seg(self, track, sq, first_pts):
+        """the shift (ms) for track's segment sq whose first timestamp is first_pts"""
+        at = self.ms(first_pts) + self.shift.get(track, 0)
+        p = self.last.get(track)
+        if p is not None:
+            want = p[1] + (sq - p[0]) * self.seg_ms
+            if abs(at - want) > 3000:
+                self.shift[track] = self.shift.get(track, 0) + want - at
+                print(f'live: {track} segment {sq} at {round(at)} ms, not ~{round(want)}: timestamps shifted',
+                      file=sys.stderr, flush=True)
+                at = want
+        self.last[track] = (sq, at)
+        return self.shift.get(track, 0)
+
+
+class LiveVideo:
+    """video.h264.part + index.bin (MGYI) of a live, written as segments come, punched behind playback (Trimmer)"""
+
+    def __init__(self, d, trim):
+        self.d, self.trim = d, trim
+        self.vfd = os.open(os.path.join(d, 'video.h264.part'), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+        self.ifd = os.open(os.path.join(d, 'index.bin'), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+        self.pos = self.count = 0
+        self.max_ms = -1
+        self.hdr = False
+        self.sps = self.pps = None
+
+    def add(self, aus, clock, shift):
+        """aus: one segment's [(pts, Annex-B)], decode order. Frames before ms 0 or not after the last one are left
+        out (the stream starts on its first keyframe)."""
+        vbuf, ibuf = [], []
+        for k, (pts, au) in enumerate(aus):
+            nals = nal_units(au)
+            types = {t for t, _ in nals}
+            for t, n in nals:
+                if t == 7:
+                    self.sps = n
+                elif t == 8:
+                    self.pps = n
+            key = 5 in types
+            ms = round(clock.ms(pts) + shift)
+            if ms < 0 or ms <= self.max_ms - 5000 or (self.count == 0 and not key):
+                continue
+            if key and 7 not in types and self.sps and self.pps:   # every keyframe carries its SPS/PPS (ytdec)
+                au = b'\0\0\0\1' + self.sps + b'\0\0\0\1' + self.pps + au
+            if not self.hdr:
+                if not self.sps:
+                    raise ValueError('live video: no SPS before the first keyframe')
+                w, h = sps_size(self.sps)
+                d = next((aus[j + 1][0] - aus[j][0] for j in range(k, len(aus) - 1) if aus[j + 1][0] > aus[j][0]), 3000)
+                fps = Fraction(90000, d).limit_denominator(1001)
+                os.write(self.ifd, HDR.pack(b'MGYI', 1, w, h, fps.numerator, fps.denominator, 0, bytes(4)))
+                self.hdr = True
+            vbuf.append(au)
+            ibuf.append(REC.pack(ms, self.pos, len(au), key))
+            if self.trim is not None and key:
+                self.trim.key(ms, self.pos)
+            self.pos += len(au)
+            self.count += 1
+            self.max_ms = max(self.max_ms, ms)
+        if not vbuf:
+            return
+        # order matters to the reader: bytes, then their records, then the count
+        os.write(self.vfd, b''.join(vbuf))
+        os.write(self.ifd, b''.join(ibuf))
+        os.pwrite(self.ifd, struct.pack('<I', self.count), 16)
+        if self.trim is not None:
+            self.trim.after_write(self.vfd)
+
+    def close(self, ended):
+        os.close(self.vfd)
+        os.close(self.ifd)
+        if ended and self.count:
+            os.replace(os.path.join(self.d, 'video.h264.part'), os.path.join(self.d, 'video.h264'))
+
+
+class LiveAudio:
+    """The audio frames of a live on one timeline (frame n plays at n * 1024 / rate s from ms 0): a gap between
+    segments is filled with silent frames, an overlap dropped. Only frames from `lo` on are kept."""
+
+    def __init__(self):
+        self.cfg = None              # (object type, rate index, channels)
+        self.rate = self.channels = None
+        self.lo = self.nxt = 0       # frames [lo, nxt) held in self.frames
+        self.frames = []
+        self.gaps = 0
+
+    def idx(self, ms):
+        return int(ms * self.rate // 1024000)
+
+    def ms_at(self, n):
+        return n * 1024000 // self.rate
+
+    def add(self, cfg, start_ms, frames):
+        if self.cfg is None:
+            ot, ri, ch = cfg
+            if ot != 2 or ri >= len(AAC_RATES) or ch not in SILENT_AAC:
+                raise ValueError(f'live audio: AAC object {ot}, rate index {ri}, {ch} channels: not playable here')
+            self.cfg, self.rate, self.channels = cfg, AAC_RATES[ri], ch
+        elif cfg != self.cfg:
+            raise ValueError('live audio: the format changed')
+        f0 = round(start_ms * self.rate / 1024000)
+        if f0 < 0:
+            frames, f0 = frames[-f0:], 0
+        if f0 > self.nxt + 1:             # a gap (a segment missing): silence
+            self.frames.extend([SILENT_AAC[self.channels]] * (f0 - self.nxt))
+            self.gaps += 1
+            self.nxt = f0
+        elif f0 < self.nxt - 1:           # an overlap
+            frames = frames[self.nxt - f0:]
+        self.frames.extend(frames)
+        self.nxt += len(frames)
+
+    def drop_before(self, n):
+        n = min(n, self.nxt)
+        if n > self.lo:
+            del self.frames[:n - self.lo]
+            self.lo = n
+
+    def asc(self):
+        ot, ri, ch = self.cfg
+        return bytes([ot << 3 | ri >> 1, (ri & 1) << 7 | ch << 3])
+
+    def write(self, dst, real_from, udta=b''):
+        """dst: silent frames up to real_from (a frame number), then the frames held from there on to the end"""
+        s = max(self.lo, min(real_from, self.nxt))
+        return live_m4a(dst, self.rate, self.channels, self.asc(), s, self.frames[s - self.lo:], udta)
+
+
+def fetch_live(a, yt_dlp, url, info, meta, udta):
+    """A live broadcast (see above): the video window and the chain of audio files, until the broadcast ends."""
+    fv, fa = live_formats(info, a.height)
+    ahead, behind = a.stream
+    w = Window(ahead, behind, 0)
+    w.listen(sys.stdin)
+
+    def refresh(fid):
+        nfo = extract(yt_dlp, a, url)
+        if not is_live(nfo):
+            raise LiveEnded()
+        for f in nfo.get('formats') or []:
+            if f.get('format_id') == fid and f.get('url'):
+                return f
+        raise OSError(f'format {fid} gone')
+
+    try:
+        tv, ta = LiveTrack(fv, w, refresh), LiveTrack(fa, w, refresh)
+    except Exception as e:  # noqa: BLE001
+        fail(clock_wrong(e) or f'live: {e}')
+    seg_ms = tv.seg_ms or 1000
+    edge = min(tv.last, ta.last)
+    first = max(tv.first, ta.first)
+    start = max(first, edge - LIVE_LAG_MS // seg_ms)
+    print(f'live: video {fv.get("format_id")} {fv.get("height")}p {fv.get("fps")} fps, audio {fa.get("format_id")}; '
+          f'segments of {seg_ms} ms, {first}..{edge} kept, from {start} ({(edge - start) * seg_ms} ms behind)',
+          file=sys.stderr, flush=True)
+    bps = max(1, int((fv.get('tbr') or 2500) * 125))
+    w.ahead, w.behind = window_ms(ahead, behind, bps)
+    st = window_store(a, w, bps)
+    if st is None:
+        fail('live: no hole punching for the video window')
+    vdir = st['dir']
+    emit(ev='stream', ahead_ms=w.ahead, behind_ms=w.behind, need=st['need'], video_bytes=0, from_ms=0, fragment=start,
+         fragments=edge, dir=vdir, stored='ram' if st['ram'] else 'flash', codec='h264', live=True,
+         **({'why': st['ram_why']} if st['ram_why'] else {}))
+    try:
+        b0 = tv.get(start)
+        aus0 = ts_video(b0)
+    except (LiveEnded, LiveGone, ValueError, OSError) as e:
+        fail(f'live: {e}')
+    if not aus0:
+        fail('live: an empty first segment')
+    clock = LiveClock(aus0[0][0], seg_ms)
+    out = {'err': None, 'ended': False}
+    lock = threading.Lock()
+
+    def failed(e):
+        with lock:
+            if out['err'] is None:
+                out['err'] = e
+        with w.cv:
+            w.cv.notify_all()
+
+    if st['ram']:
+        def free_ok():
+            return ram_free(vdir) >= RAM_FLOOR and mem_ok()
+    else:
+        def free_ok():   # (flash: the window waits rather than fill /var/opt, shared with the Store)
+            return ram_free(vdir) >= MIN_FREE
+
+    def seg(sq, track, parse):
+        """segment sq parsed; None (left out) when googlevideo keeps refusing it or it cannot be read"""
+        try:
+            return parse(track.get(sq))
+        except (LiveMissing, ValueError, struct.error, IndexError) as e:
+            print(f'live: {track.fid} segment {sq} left out: {e}', file=sys.stderr, flush=True)
+            return None
+
+    def video():
+        vid = LiveVideo(vdir, Trimmer(w, st['punch']))
+        ended = False
+        try:
+            sq, aus = start, aus0
+            while True:
+                if aus:
+                    vid.add(aus, clock, clock.seg('video', sq, aus[0][0]))
+                w.fetched = max(0, vid.max_ms)
+                # each segment (a second or a few): said before any wait, so ytd.js's fetched point is the real one
+                emit(ev='video', ms=w.fetched, frames=vid.count, bytes=vid.pos, dl=tv.requests, waited=round(w.waited), pct=0)
+                if out['err'] is not None:
+                    return
+                w.wait_room(free_ok, vid.trim.poll)
+                sq += 1
+                late = w.play - w.fetched
+                if late > LIVE_SKIP_MS:   # the link was gone a while: on from where it plays, not the gap
+                    n = late // seg_ms
+                    print(f'live: video {late} ms behind playback, on {n} segments', file=sys.stderr, flush=True)
+                    sq += n
+                aus = seg(sq, tv, ts_video)
+        except LiveEnded:
+            ended = True
+            print(f'live: the broadcast ended (video to {vid.max_ms} ms)', file=sys.stderr, flush=True)
+        except BaseException as e:  # noqa: BLE001
+            failed(e)
+        finally:
+            vid.close(ended)
+            if ended:
+                out['ended'] = True
+                emit(ev='video', ms=max(0, vid.max_ms), frames=vid.count, bytes=vid.pos, dl=tv.requests, pct=100)
+
+    tvt = threading.Thread(target=video, daemon=True)
+    tvt.start()
+
+    # the audio: from the start segment to the edge at once (in parallel), then following the edge
+    la, n_file, cur_end = LiveAudio(), 0, None
+
+    def take(sq, x):
+        if x is None:
+            return   # (a missing segment: the next one's timestamp leaves silence there)
+        pts, cfg, frames = x
+        if not frames:
+            return
+        shift = clock.seg('audio', sq, pts) if pts is not None else 0
+        at = clock.ms(pts) + shift if pts is not None else (sq - start) * seg_ms
+        la.add(cfg, at, frames)
+
+    def write(final=False):
+        nonlocal n_file, cur_end
+        name = f'audio.live.{n_file}.m4a'
+        back = la.idx(max(0, w.play - LIVE_BACK_MS)) if n_file else 0
+        size, ms = la.write(os.path.join(a.dir, name), back, udta())
+        for old in range(max(0, n_file - 4), n_file - 1):   # (the one before stays: the player may still be on it)
+            try:
+                os.remove(os.path.join(a.dir, f'audio.live.{old}.m4a'))
+            except OSError:
+                pass
+        print(f'live: {name} to {ms} ms ({size} B, real from {la.ms_at(back)} ms; playing at {w.play}){" final" if final else ""}',
+              file=sys.stderr, flush=True)
+        emit(ev='audio_head' if n_file == 0 else 'audio_live', ms=ms, bytes=size, file=name, **({'final': True} if final else {}))
+        n_file += 1
+        cur_end = ms
+        la.drop_before(la.idx(max(0, w.play - LIVE_BACK_MS - LIVE_KEEP_MS)))
+
+    try:
+        for sq, x in ordered(lambda n: seg(n, ta, packed_audio), range(start, edge + 1), LIVE_AUDIO_CONNS):
+            take(sq, x)
+            if out['err'] is not None:
+                raise out['err']
+        write()
+        sq = edge
+        while True:
+            # fetched as far as LIVE_AHEAD_MS past playback; a new file when playback nears the last one's end
+            with w.cv:
+                while (out['err'] is None and not w.gone and la.ms_at(la.nxt) - w.play > LIVE_AHEAD_MS and
+                       w.play + LIVE_SWITCH_MS < cur_end):
+                    w.cv.wait(1.0)
+            if out['err'] is not None:
+                raise out['err']
+            if w.gone:
+                raise OSError('ytd.js closed the position feed')
+            have = la.ms_at(la.nxt)
+            if (w.play + LIVE_SWITCH_MS >= cur_end and have >= cur_end + LIVE_GAIN_MS) or \
+                    (w.play + LIVE_LATE_MS >= cur_end and have > cur_end + 1000):
+                write()
+                continue
+            if la.ms_at(la.nxt) - w.play > LIVE_AHEAD_MS:
+                continue
+            sq += 1
+            take(sq, seg(sq, ta, packed_audio))
+    except LiveEnded:
+        print(f'live: the broadcast ended (audio to {la.ms_at(la.nxt)} ms)', file=sys.stderr, flush=True)
+        write(final=True)
+    except BaseException as e:  # noqa: BLE001
+        failed(e)
+    e = out['err']
+    if e is not None:
+        if isinstance(e, LiveGone):
+            fail("Playback fell behind what YouTube keeps of this live stream: play it again")
+        fail(clock_wrong(e) or f'live: {e}')
+    tvt.join()
+    if out['err'] is not None:
+        fail(f'live: {out["err"]}')
+    emit(ev='done')
+    return 0
+
+
 def fetch(a):
     if not ID_RE.match(a.id):
         fail('bad id')
@@ -1996,17 +2841,22 @@ def fetch(a):
         info = info or extract(yt_dlp, a, url)
     except Exception as e:  # noqa: BLE001 - any yt-dlp failure is reported to the daemon
         fail(clock_wrong(e) or bot_check(e) or f'extract: {e}')
+    live = is_live(info)
     meta = {'id': a.id, 'title': info.get('title'), 'channel': info.get('channel') or info.get('uploader'),
-            'duration_s': info.get('duration'),
+            'duration_s': None if live else info.get('duration'),
             'chapters': [[int((c.get('start_time') or 0) * 1000), str(c.get('title') or '')[:80]]
                          for c in (info.get('chapters') or [])[:100]]}
+    if live:
+        meta['live'] = True
     with open(os.path.join(a.dir, 'meta.json.tmp'), 'w') as f:
         json.dump(meta, f)
     os.replace(os.path.join(a.dir, 'meta.json.tmp'), os.path.join(a.dir, 'meta.json'))
-    emit(ev='meta', title=meta['title'], duration_s=meta['duration_s'], chapters=meta['chapters'])
+    emit(ev='meta', title=meta['title'], duration_s=meta['duration_s'], chapters=meta['chapters'], **({'live': True} if live else {}))
     why = unplayable(info, a.avc1)
     if why:
         fail(why)
+    if live and (not a.stream or a.video_only):
+        fail("Live streams can't be downloaded" if not a.stream else 'live: cannot be fetched again from a point')
     # the tags the car's player shows (title, channel, the thumbnail as cover): the cover fetched alongside, so
     # playback never waits for it; the head gets what is there when it is written, audio.m4a waits up to 5 s
     art = {'cover': None}
@@ -2020,6 +2870,9 @@ def fetch(a):
 
     def udta():
         return tags_udta(meta['title'], meta['channel'], art['cover'])
+
+    if live:
+        return fetch_live(a, yt_dlp, url, info, meta, udta)
 
     def audio():
         try:

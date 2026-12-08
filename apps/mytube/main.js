@@ -447,11 +447,10 @@ mgu.run({
         const QUALITIES = ['auto', '720', '480', '360'];   // app.json's Video quality values, in the button's order
         // queue: the list's videos after the one playing (next first); prevs: those before it (the nearest last)
         let queue = [], prevs = [], nextAt = 0;
+        // what autoplay and Previous / Next step over: not a live broadcast (it has no end; a tap on its tile plays it)
         const playable = (r) => r && !r.act && !r.live && /^[\w-]{11}$/.test(r.id);
-        // a live stream (live:true): the service can't play it yet, so it is not asked; a short note on the page says so
         // stay: play it without showing the player (a steering-wheel skip while browsing, the sound playing on)
         function play(id, it, list, stay) {
-            if (it && it.live) { flash(whole("Live videos can't be played yet")); return; }
             if (!stay) show('player');
             if (list) {
                 const i = list.findIndex((r) => r.id === id);
@@ -504,8 +503,8 @@ mgu.run({
         }
         function skipPrev(stay) {
             if (!model.id) return false;
-            if (model.elapsed > 3000 || !prevs.length) {
-                if (model.state === 'playing' || model.state === 'paused') model.skip(-model.elapsed);
+            if ((model.elapsed > 3000 && !model.live) || !prevs.length) {
+                if (model.state === 'playing' || model.state === 'paused') model.skip(-model.elapsed);   // (a live: nothing)
                 else play(model.id, current(), null, stay);                  // ended or failed: from the start again
                 return true;
             }
@@ -526,8 +525,16 @@ mgu.run({
         // at the video's end it plays again from 0 with nothing torn down: no `ended`, no Up next, no new lookup or audio
         // fetch, only a stream's video window from 0 (service 0.5.8, cap loop; an older one: no Repeat shown)
         const repeatOn = () => settings.get('repeat') === true;
-        const canRepeat = () => model.can('loop');
+        const canRepeat = () => model.can('loop') && !model.live;   // (a live broadcast has no end to loop at)
         function toggleRepeat() { settings.set('repeat', !repeatOn()); model.loop(repeatOn()); dirty = true; labels(); }
+        // a live broadcast's mark (where the bar goes: it has no length): YouTube's red pill, a dot, "LIVE"; y: the baseline
+        function liveMark(cv, x, y, size) {
+            const t = translate('LIVE'), h = size + 16, w = cv.textWidth(t, size, LITB) + size + 30;
+            cv.roundRect(x, y - size - 4, w, h, h / 2, '#cc0000');
+            cv.circle(x + 14 + size * 0.25, y - size * 0.36, size * 0.25, '#ffffff');
+            cv.text(t, x + 22 + size * 0.5, y, size, '#ffffff', LITB);
+            return w;
+        }
         // two arrows chasing round: the Repeat control's glyph (k: its size)
         const repeatGlyph = (cv, x, y, c, k) => {
             k = k || 1;
@@ -1288,7 +1295,7 @@ mgu.run({
             const pid = th && cv.place ? slot(r.id, th) : null;
             if (pid) cv.picture(pid, x, y, TW, TH, 3);
             else { cv.fillRect(x, y, TW, TH, C.rail); tri(cv, x + TW / 2 + 2, y + TH / 2, 24, C.violet); }
-            if (selected && pid && !r.live && r.ready !== false) {
+            if (selected && pid && r.ready !== false) {
                 const cx = x + TW / 2, cy = y + TH / 2;
                 hexPanel(cv, cx, cy, 30, 24, C.overlay, C.accent);
                 tri(cv, cx + 2, cy, 24, C.accent);
@@ -2018,8 +2025,8 @@ mgu.run({
             const bw = SW - x0 - 60, tot = model.total, ex = model.extras && model.extras.id === model.id ? model.extras : null;
             const at = (ms) => x0 + Math.round(bw * Math.min(1, tot ? ms / tot : 0));
             let barT = null;                // the bar's target, recorded last: the knob seeks there, so turning ends on it
-            cv.roundRect(x0, by, bw, 10, 5, '#3f3f3f');
-            if (tot > 0) {
+            if (model.live) { if (live) liveMark(cv, x0, by + 16, 28); } else cv.roundRect(x0, by, bw, 10, 5, '#3f3f3f');
+            if (tot > 0 && !model.live) {
                 const el = shownAt(), bf = focusKey === 'ov:bar';
                 cv.roundRect(x0, by, Math.max(10, at(el) - x0), 10, 5, C.accent);
                 if (ex) sbSegs(ex).forEach((g) => cv.fillRect(at(g[0]), by, Math.max(4, at(g[1]) - at(g[0])), 10, sbColor(g)));
@@ -2047,12 +2054,12 @@ mgu.run({
                 cv.fillRect(dir > 0 ? x + 17 : x - 26, cy - 26, 9, 52, c);
             }, skipBtn(dir));
             if (live) {
-                skip('ov:rw', mid - 300, -1);
+                if (!model.live) skip('ov:rw', mid - 300, -1);   // (a live: no seeking)
                 big('ov:play', mid - 100, 72, true, () => model.toggle(), (c) => {
                     if (model.state === 'paused') tri(cv, mid - 92, cy, 60, c);
                     else { cv.roundRect(mid - 124, cy - 32, 16, 64, 4, c); cv.roundRect(mid - 92, cy - 32, 16, 64, 4, c); }
                 });
-                skip('ov:ff', mid + 100, 1);
+                if (!model.live) skip('ov:ff', mid + 100, 1);
             }
             else if (model.state === 'error' && model.id) big('ov:play', mid - 100, 72, true, again, (c) => retryGlyph(cv, mid - 100, cy, 30, c));
             if (model.active()) {
@@ -2128,7 +2135,7 @@ mgu.run({
             // top right, Download (cap download), left of On phone: a press downloads the video; on one downloaded (or on its
             // way), the first press asks "Press again to remove" for 5 s (as Sign out), the second removes it
             let tright = SW - 64;
-            if (model.id && model.can('download')) {
+            if (model.id && model.can('download') && !model.live) {   // (a live broadcast: no file to keep)
                 const sv = model.saved(model.id), dlx = SW - 150 - 42 - cv.textWidth(translate('On phone'), 24, LIT) - 70;
                 const armed = !!removeArmed && removeArmed.id === model.id && !!sv && !sv.error;
                 const label = armed ? translate('Press again to remove') : !sv ? translate('Download') : sv.ready ? translate('Downloaded') : dlText(sv);
@@ -2147,7 +2154,7 @@ mgu.run({
                 tright = dlx - 42 - lw - 24;
             }
             // Comments and Ask use the accent color while their pane is open.
-            if (!model.can('download')) tright = SW - 150 - 42 - cv.textWidth(translate('On phone'), 24, LIT) - 24;
+            if (!model.can('download') || model.live) tright = SW - 150 - 42 - cv.textWidth(translate('On phone'), 24, LIT) - 24;
             [['comments', 'ov:notes', 'Comments', (k, nx) => {
                 cv.strokeRoundRect(nx - 15, by - 14, 30, 22, 6, 3, k);
                 cv.polyline([[nx - 6, by + 8], [nx - 9, by + 16], [nx + 2, by + 8]], 3, k);
@@ -2173,7 +2180,7 @@ mgu.run({
             // laid out from the right, so declared out of order: the knob goes through them as they read, left to right
             cv.targets.splice(topAt, Infinity, ...cv.targets.slice(topAt).sort((p, q) => p.x - q.x));
             if (model.id && qrUntil > Date.now()) {
-                const url = 'https://youtu.be/' + model.id + (qrAt > 5000 ? '?t=' + Math.floor(qrAt / 1000) : ''), mod = 8;   // a fixed code while it is scanned
+                const url = 'https://youtu.be/' + model.id + (qrAt > 5000 && !model.live ? '?t=' + Math.floor(qrAt / 1000) : ''), mod = 8;   // a fixed code while it is scanned (a live: its link, no time)
                 const n = QR.encode(url).length, side = (n + 8) * mod, cw = side + 520, chh = side + 60, qx0 = cx - cw / 2, qy0 = cy - chh / 2;
                 cutPanel(cv, qx0, qy0, cw, chh, 22, C.overlay, C.violet, 2);
                 cv.fillRect(qx0 + 24, qy0 + 24, side + 12, side + 12, '#ffffff');
@@ -2228,12 +2235,12 @@ mgu.run({
                     cv.quad([[x - 1 * dir, cy - 29], [x + 9 * dir, cy - 21], [x - 1 * dir, cy - 13], [x - 1 * dir, cy - 29]], c);
                     cv.text('10', x, cy + 7, 18, c, { literal: true, font: 'bold', align: 'center' });
                 }, skipBtn(dir));
-                skip('ov:rw', cx - (pane ? 180 : 210), -1);
+                if (!model.live) skip('ov:rw', cx - (pane ? 180 : 210), -1);   // (a live: no seeking)
                 ctl('ov:play', cx, cy, 58, () => model.toggle(), (c) => {
                     if (model.state === 'paused') tri(cv, cx + 5, cy, 46, c);
                     else { cv.roundRect(cx - 17, cy - 22, 12, 44, 3, c); cv.roundRect(cx + 5, cy - 22, 12, 44, 3, c); }
                 });
-                skip('ov:ff', cx + (pane ? 180 : 210), 1);
+                if (!model.live) skip('ov:ff', cx + (pane ? 180 : 210), 1);
                 // right: Video quality (a press takes the next one; the video starts again there) and zoom (fill crops)
                 const qv = String(settings.get('quality') || 'auto'), fl = settings.get('fill') !== false, qx = SW - (pane ? 260 : 330), zx = SW - (pane ? 110 : 150);
                 ctl('ov:q', qx, cy, 42, () => { const q = QUALITIES[(QUALITIES.indexOf(qv) + 1) % QUALITIES.length]; settings.set('quality', q); model.quality(q); },
@@ -2262,7 +2269,10 @@ mgu.run({
             // bottom: the progress bar (the track, the part played, the scrubber) and the times; its target recorded
             // last (after Skip and Start over): the knob seeks there, so turning ends on it
             let barT = null;
-            if (model.total > 0 && live) {
+            if (model.live && live) {   // a live broadcast: its mark where the bar goes (no length, no seeking)
+                cv.gradientRect(0, SH - 150, SW, 150, [[0, '#160e2800'], [1, '#160e28f5']]);
+                liveMark(cv, LX + 40, SH - 26, 24);
+            } else if (model.total > 0 && live) {
                 cv.gradientRect(0, SH - 150, SW, 150, [[0, '#160e2800'], [1, '#160e28f5']]);
                 const x0 = LX + 40, w = SW - x0 - 40, y = SH - 66, el = shownAt(), fx = x0 + Math.round(w * Math.min(1, el / model.total)), bf = focusKey === 'ov:bar';
                 const at = (ms) => x0 + Math.round(w * Math.min(1, ms / model.total)), ex = model.extras && model.extras.id === model.id ? model.extras : null;

@@ -115,6 +115,45 @@ about 1.1 GB an hour of 720p before). By [@7amoody1985](https://github.com/7amoo
 - Not covered: a seek in the first seconds of a play, before `audio.m4a` is whole, moves the window only (a restream
   would stop the fetch that writes the audio); nothing is punched that early.
 
+## Live broadcasts (0.1.15)
+
+A live broadcast's formats are HLS only, so the lookup asks for them again when the first one (HLS skipped) says
+`is_live` (~1.6 s more). `ytfetch.py fetch_live`:
+
+- Formats: H.264 video at the height step (`live_formats`: 30 fps first, as `video_fmt`), the audio-only format with the
+  original language, else YouTube's "high" (itag 234: AAC-LC 44.1 kHz stereo on 2026-12-08). The video is MPEG-TS
+  (H.264 only, one PES per access unit, each segment from a keyframe with SPS/PPS), the audio packed ADTS (an ID3 PRIV
+  `com.apple.streaming.transportStreamTimestamp`, then ADTS frames), segments of `#EXT-X-TARGETDURATION` (1 s seen).
+- Requests: each media playlist once, gzip (an hour of DVR: ~70 KB, 5 MB plain), for one segment URL; every segment is
+  that URL with its number in `/sq/N/`. googlevideo holds a request for a segment not made yet until it is
+  (`X-Head-Seqnum`: the newest), so following the edge needs no polling. Each thread keeps its connection. A 403/410
+  looks the video up again (a lookup that is no longer live: the end); a 204/404 three times reads the playlist
+  again: past an `#EXT-X-ENDLIST` it is the end, before the playlist's first segment playback fell out of what it keeps
+  (`Playback fell behind what YouTube keeps of this live stream: play it again`), listed yet refused twice so: that
+  segment is left out (the audio's timeline fills it with silence).
+- Start: `LIVE_LAG_MS` (60 s) before the newest segment, the DVR permitting. ms 0 is that segment's first video
+  frame. The audio from there to the edge comes at once (4 connections), then both follow the edge. A segment whose
+  timestamps are more than 3 s off where the track's last one puts it (an encoder restart) is moved there.
+- Video: the WP8 window (`window_store`: RAM or `<dir>/win`, `stream` event with `live: true`), `video.h264.part` and
+  `index.bin` written per segment, punched behind playback (`Trimmer`); renamed to `video.h264` (ytdec's eof) only at
+  the broadcast's end. Playback more than `LIVE_SKIP_MS` past what is fetched (a dropped link): on from its segment.
+- Audio: the car's player takes whole files only. `audio.live.<n>.m4a`: a plain MP4 from 0 to as far as it is fetched;
+  the frames more than `LIVE_BACK_MS` (8 s) before playback are silent AAC frames (an SCE / CPE with no bands, 4 / 7
+  bytes: ~0.7 MB an hour), so the player's times are the broadcast's. The first is `audio_head {ms, bytes, file}`;
+  the next `audio_live {ms, bytes, file}` once playback is within `LIVE_SWITCH_MS` (12 s) of the last one's end and it
+  adds `LIVE_GAIN_MS` (15 s), or within `LIVE_LATE_MS` (4 s) with anything more (a new file about every 50 s); the
+  broadcast's end: `audio_live {..., final: true}`, then `done`. The files more than one back are deleted. Audio is
+  fetched at most `LIVE_AHEAD_MS` (240 s) past playback (paused: it waits there).
+- `ytd.js`: `this.head` is the end of the file the player has (`playerFile`); `audio_live` switches to the newest as the
+  head's switch to `audio.m4a` does (`switchToFull(true)`: `playFile`, then `setTime` at the clock; its first seconds
+  are silence), or, the player waiting at its file's end (`waitFull`), starts it there; paused, `resume` does. An
+  underrun replays the file (no wait: the next comes only near the end). No seek, restream, loop, place, watch history
+  or SponsorBlock for a live; `time` says `total: 0`. Its fetcher ending while playing (not `done`): the live again
+  from its newest part (`liveAgain`, a new play), 3 times in 10 minutes. `is_upcoming` / `post_live`:
+  "This live stream hasn't started yet" / "... just ended: YouTube is still processing it" (no retry). A download of a
+  live: "Live streams can't be downloaded".
+- Test: `test/test_live.py` (offline: the parts, then `fetch_live` against a local googlevideo stand-in).
+
 ## Updating yt-dlp
 
 `ytdlp.pyz` is built from the official yt-dlp zipapp of a pinned GitHub release
@@ -175,9 +214,9 @@ App → daemon (every `case` of `onLine` in `ytd.js`, no more, no fewer: `test_y
 | `{"cmd":"search","q":".."}` | → `results` (InnerTube), or `error` `empty search` / `search offline` |
 | `{"cmd":"thumb","id":".."}` | → `thumb` (cache `thumb.rgba` first, else `thumb.js` on the car; nothing if neither works, or if the length is neither 57600 nor 230400) |
 | `{"cmd":"prefetch","id":".."}` | the stream lookup (`ytfetch.py extract`) ahead of a likely play, while the controller rests on a tile; nothing is answered. Skipped when cached, being prepared or looked up in the last 25 min; one at a time (the last one asked waits) |
-| `{"cmd":"play","id":"..","rect":"WxH","fill":bool,"at":ms,"quality":q,"skip":[cat],"noUpscale":bool,"next":[{"id","title","channel"}]}` | cached and ready: plays; else fetches with `ytfetch.py` (`preparing` + pct, `retry` between tries), plays once playable. `at`: YouTube's own resume point (the tile's `start_s`; none: looked up in the account's History, 2.5 s at most, when signed in); `quality`: `360`, `480`, `720`, else auto (720 on Wi-Fi or no uplink known, 480 on phone data); `skip`: the SponsorBlock categories skipped (default `sponsor`, `selfpromo`, `interaction`, `intro`). Starts at the furthest of where this car left it (`positions`, unless finished) and YouTube's point (0.5.4). `noUpscale` true (app 0.6.6, service 0.5.6): ytdec gets `--no-upscale` (the picture at most at the video's own size, no bars; the app draws it where the bars put it), kept over quality restarts. `next` (hud-up-next): the app's upcoming videos (the rest of its row, shelf or playlist), at most 5 kept, video ids only, kept over quality restarts; just before each `playFile` the service gives the player `createPlaylist` (this video, then those) and once `setCombiListMode` `COMPLETE_PLAYLIST`, so the instrument cluster and the head-up display list them. A player that lacks or refuses it: logged once (`cluster list: off`), not asked again until the service restarts, playback unchanged. An older service ignores `next`. The head-up display's top line ("Online source") is the car's label for this player slot: `setDeviceInfoName` was answered OK but left `deviceInfo`'s name empty (type `INT_MASS_STORAGE`, set by the player), so the service does not send it |
+| `{"cmd":"play","id":"..","rect":"WxH","fill":bool,"at":ms,"quality":q,"skip":[cat],"noUpscale":bool,"next":[{"id","title","channel"}],"live":bool}` | `live` (0.1.15): the tile says it is a live broadcast: no resume point is looked up (below, "Live broadcasts"). Cached and ready: plays; else fetches with `ytfetch.py` (`preparing` + pct, `retry` between tries), plays once playable. `at`: YouTube's own resume point (the tile's `start_s`; none: looked up in the account's History, 2.5 s at most, when signed in); `quality`: `360`, `480`, `720`, else auto (720 on Wi-Fi or no uplink known, 480 on phone data); `skip`: the SponsorBlock categories skipped (default `sponsor`, `selfpromo`, `interaction`, `intro`). Starts at the furthest of where this car left it (`positions`, unless finished) and YouTube's point (0.5.4). `noUpscale` true (app 0.6.6, service 0.5.6): ytdec gets `--no-upscale` (the picture at most at the video's own size, no bars; the app draws it where the bars put it), kept over quality restarts. `next` (hud-up-next): the app's upcoming videos (the rest of its row, shelf or playlist), at most 5 kept, video ids only, kept over quality restarts; just before each `playFile` the service gives the player `createPlaylist` (this video, then those) and once `setCombiListMode` `COMPLETE_PLAYLIST`, so the instrument cluster and the head-up display list them. A player that lacks or refuses it: logged once (`cluster list: off`), not asked again until the service restarts, playback unchanged. An older service ignores `next`. The head-up display's top line ("Online source") is the car's label for this player slot: `setDeviceInfoName` was answered OK but left `deviceInfo`'s name empty (type `INT_MASS_STORAGE`, set by the player), so the service does not send it |
 | `{"cmd":"pause"}` / `{"cmd":"resume"}` | `sendButtonEvent PAUSE/PLAY` + ytdec `pause`/`resume` |
-| `{"cmd":"seek","ms":N}` | absolute; `setTime` + ytdec `seek N` |
+| `{"cmd":"seek","ms":N}` | absolute; `setTime` + ytdec `seek N`. Ignored while a live broadcast plays (0.1.15) |
 | `{"cmd":"video","on":bool}` | ytdec `video 1/0` (audio unaffected) |
 | `{"cmd":"loop","on":bool}` | (0.5.5, cap `loop`) the app's Repeat, for this connection (a client replacing another mid-video keeps it for that video until it says `loop` again): at the audio's end the video plays again from 0 instead of `ended` (state stays `playing`, `time` goes back to 0). Nothing is fetched again but a stream's video window from 0: the lookup and the audio stay, and the car's audio connection is made again as a resume does |
 | `{"cmd":"fill","on":bool}` | zoom while playing: ytdec again at the clock with `--fill` or without; the sound plays on; the same mode: nothing |
@@ -225,8 +264,9 @@ Daemon → app:
 - `{"ev":"clock","clock":"2026-10-13"|null}`: the clock went wrong, or right again (`null`), after `hello`. Checked at
   each fetch, lookup, request and health check.
 - `{"ev":"state","state":"idle|preparing|playing|paused|ended|error","pct","id","title","buffering"}`; with cap
-  `stream`, `"stored":"ram|flash"` too while a video is loaded: where it is held (below, "Videos in RAM").
-- `{"ev":"time","elapsed","total"}` (ms, ≤ 4/s).
+  `stream`, `"stored":"ram|flash"` too while a video is loaded: where it is held (below, "Videos in RAM"); `"live":true`
+  while a live broadcast is loaded (0.1.15: the tile said so, then the lookup).
+- `{"ev":"time","elapsed","total"}` (ms, ≤ 4/s). A live broadcast: `total` 0 (no length).
 - `{"ev":"results","q","items":[item]}` (`meta: ["12K views"]` when there is a view count).
 - `{"ev":"thumb","id","w","h","rgba":"<base64 w*h*4 bytes>"}` (320x180; 160x90 from caches older than 0.1.6; the size comes
   from the length; a 320x180 line is ~307 kB).
@@ -272,8 +312,8 @@ An item is `{id,title,channel,duration_s,meta}`, plus `watched_pct` (the account
 resume point) and `members: true` (a members-only badge) when the tile has them; `meta` = the texts of the tile's second
 line as YouTube writes them, without
 the `•` and the badges (`["125K views","1 day ago"]`, `[]` when none), `short: true` for a Short (the app decides
-whether it shows them), and `live: true` for a live stream or an upcoming premiere (`duration_s` null; not playable yet,
-the app shows a LIVE tag and does not ask to play it). `items`: every video tile once, page order, ≤ 100 (`wl` and `liked`:
+whether it shows them), and `live: true` for a live stream or an upcoming premiere (`duration_s` null; the app shows a
+LIVE tag, and since 0.1.15 plays it as a live: `play` with `live`). `items`: every video tile once, page order, ≤ 100 (`wl` and `liked`:
 ≤ 1000, read 15 a page since 0.4.3, the first page sent at once with `partial: true` and `shelves: []`, then the whole list).
 `shelves`: YouTube's rows in page order (≤ 8, ≤ 12 tiles each, video tiles and Shorts only, deduped per row, empty rows
 dropped); `title` is the row header, else the channel when all its tiles share one (Subscriptions' per-channel rows), else `""`.
@@ -532,6 +572,7 @@ The split screen's turn-by-turn card. While the split screen's receiver is on (`
     node test/test_proxy.js         # the Store's proxy: parse, conf, env, CONNECT and SOCKS5 tunnels, fail closed
     python3.12 -I test/test_proxy.py     # the same in ytfetch.py: every connection through it, no local name lookup
     python3 -I test/test_stream.py       # WP8: window, retries, sidx and Cues, a demux from a fragment, punching, the RAM/flash/whole plan
+    python3.12 -I test/test_live.py      # 0.1.15: TS / ADTS / SPS, the audio timeline and its MP4s, fetch_live against a local googlevideo
     python3 -I test/live_stream.py $PWD/ytfetch.py $PWD/build/ytdlp.pyz   # WP8, online: streamed and restreamed == a whole fetch
     MGU_STORE=... ./build.sh [path/to/ytdec]   # → dist/driveview-d@<version>.tgz (default ../ytdec/build/target/ytdec)
 
