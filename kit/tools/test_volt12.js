@@ -70,7 +70,7 @@ const near = (v, x) => v !== null && Math.abs(v - x) < 1e-9;
     assert.strictEqual(await v.read(), null);
     assert.strictEqual(v.status(), 'none');
     const n = c.reqs.length;
-    assert.strictEqual(n, 3, 'each source asked once');
+    assert.strictEqual(n, volt12.SOURCES.length, 'each source asked once');
     assert.strictEqual(await v.read(), null);
     assert.strictEqual(c.reqs.length, n, 'not asked again so soon');
     await new Promise((r) => setTimeout(r, 320));

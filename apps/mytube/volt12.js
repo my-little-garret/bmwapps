@@ -23,6 +23,7 @@ const TESTER = 0xF2;
 const SOURCES = [
     { ecu: 0x12, did: 0x5853, name: 'battery sensor' },     // the engine unit's battery sensor (IBS), mV
     { ecu: 0x12, did: 0xF442, name: 'engine unit' },        // OBD "control module voltage", mV
+    { ecu: 0x18, did: 0xF442, name: 'gearbox unit' },       // where the engine unit refuses F442 (a G20 320i's)
     { ecu: 0x40, did: 0xF442, name: 'body controller' },    // BDC: awake whenever the head unit is
 ];
 const MISS_MS = 1500, PENDING_MS = 4000, CALL_MS = 3000;
