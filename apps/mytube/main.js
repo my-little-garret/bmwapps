@@ -924,24 +924,38 @@ mgu.run({
             cv.xf();
         }
 
-        /* ---------- the 12 V battery while parked: a warning 5 points above the setting's level, paused below it ---------- */
-        let soc = null, socWarned = false;
-        Promise.resolve(ctx.signals.watch('de.bmw.infotainment.vehicle.CDS', '1', {
-            statusBattery2: (v) => { const k = v && v.conditionBatteryChargingCondition; if (typeof k === 'number' && k > 0 && k <= 100) soc = k; },
-        }, log, { pollMs: 10000 })).catch((e) => log.warn('battery: ' + e));
+        /* ---------- the 12 V battery while parked and playing: its voltage (volt12.js) every VOLT_EVERY_MS; under the
+           setting's volts LOW_READS times in a row (a start's dip of a second or two never is): paused; a warning once
+           under it + VOLT_WARN. A running engine charges it (~14 V), so a stop in traffic never counts ---------- */
+        const VOLT_EVERY_MS = Number(process.env.MGU_YT_VOLT_MS) || 10000, LOW_READS = 3, VOLT_WARN = 0.3;   // (env: the tests)
+        const v12 = require('./volt12')(ctx.signals, log);
+        let voltBusy = false, voltT = 0, lowReads = 0, voltWarned = false;
+        const voltLimit = () => Number(settings.get('battery_v')) || 0;
+        const guarding = () => voltLimit() > 0 && !parked.moving() && model.state === 'playing';
         function batteryGuard() {
-            const lim = Number(settings.get('battery'));
-            if (!lim || soc === null) return;
-            if (soc >= lim + 5) socWarned = false;
-            if (parked.moving() || model.state !== 'playing') return;          // driving charges it
-            if (soc < lim) {
-                model.toggle();
-                model.toast = { text: message('12 V battery at {soc} % - paused. Start the car to keep watching', { soc }), until: Date.now() + 15000, warn: true };
-            } else if (soc < lim + 5 && !socWarned) {
-                socWarned = true;
-                model.toast = { text: message('12 V battery at {soc} % - it pauses at {limit} %', { soc, limit: lim }), until: Date.now() + 8000, warn: true };
-            } else return;
-            wake(); changed();
+            if (!guarding()) { lowReads = 0; return; }
+            if (voltBusy || Date.now() - voltT < VOLT_EVERY_MS) return;
+            voltBusy = true; voltT = Date.now();
+            v12.read().then((v) => {
+                voltBusy = false;
+                const lim = voltLimit();
+                if (v === null || !guarding()) return;
+                const volts = v.toFixed(1);
+                if (v >= lim + VOLT_WARN + 0.2) voltWarned = false;
+                if (v < lim) {
+                    if (++lowReads < LOW_READS) return;
+                    lowReads = 0;
+                    log.info('battery: ' + v.toFixed(2) + ' V under ' + lim + ' V while parked: paused');
+                    model.toggle();
+                    model.toast = { text: message('12 V battery at {volts} V - paused. Start the car to keep watching', { volts }), until: Date.now() + 15000, warn: true };
+                } else {
+                    lowReads = 0;
+                    if (v >= lim + VOLT_WARN || voltWarned) return;
+                    voltWarned = true;
+                    model.toast = { text: message('12 V battery at {volts} V - it pauses under {limit} V', { volts, limit: lim.toFixed(1) }), until: Date.now() + 8000, warn: true };
+                }
+                wake(); changed();
+            }, () => { voltBusy = false; });
         }
         setInterval(() => { try { batteryGuard(); } catch (e) { log.error('battery', e); } }, 1000);
         // the side pane right of the video, as YouTube's TV apps: paneMode 'comments' (cap comments: the top comments) or

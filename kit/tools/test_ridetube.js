@@ -435,22 +435,34 @@ async function appFrames() {
     const cpStatus = process.env.MGU_YT_CP_STATUS = path.join(dir, 'carplay-patch');
     const guideFile = process.env.MGU_YT_GUIDE = path.join(dir, 'guide');
     const vfile = process.env.MGU_YT_VIDEO = path.join(dir, 'mgu-video-driveview');
+    process.env.MGU_YT_VOLT_MS = '150';   // the 12 V battery's voltage at each of the guard's 1 s ticks here (10 s in the car)
     const { headUnit } = require('./hu-stub');
     const hu = headUnit(stage, { dataDir: dir, fresh: true, image: () => Promise.resolve(), log: quiet });
     const disp = hu.display;
     { const pres = disp.present.bind(disp); disp.present = (n, cv, si) => { hu.lastCv = cv; return pres(n, cv, si); }; }
     // parked: the car reads 0 km/h (the video gate counts no speed as moving)
     let speedH = null;
-    let batH = null;
+    // the 12 V battery's voltage over the diagnostic transport (volt12.js): the engine unit refuses the battery sensor's
+    // 5853 and answers F442 after a "pending"; every request is kept (read only: 22 and nothing else)
+    const batt = { mv: 12600, reqs: [] };
+    function tasu(r) {
+        const did = (r.udsData[0] << 8) | r.udsData[1];
+        batt.reqs.push(r.serviceID.toString(16) + ' ' + r.targetAddress.toString(16) + '/' + did.toString(16));
+        const frame = (uds) => setImmediate(() => car.ev.sendTasuResponse({ udsResponse: Buffer.from([0, 0, 0, 0, 0, 0, r.targetAddress, 0, 0].concat(uds)), errorCode: 'NO_ERROR' }));
+        if (r.targetAddress === 0x12 && did === 0xF442) { frame([0x7F, 0x22, 0x78]); frame([0x62, 0xF4, 0x42, batt.mv >> 8, batt.mv & 0xFF]); }
+        else frame([0x7F, 0x22, 0x31]);
+        return { TasuErrorEnum: 'NO_ERROR' };
+    }
     let rockerH = null, rockerIface = null;
     // the controller's touchpad and touch mode (FrontCCU set), the audio manager's sinks and volume events (CommandControl)
     const car = { padH: null, sets: [], ev: {}, sinks: [{ sinkID: 1, name: 'MainSink', volume: 12, muteState: 'MS_UNMUTED' }, { sinkID: 1024, name: 'MediaSink_Front', volume: 0, muteState: 'MS_UNMUTED' }], sinkProps: [{ type: 44, value: 20 }] };
     hu.ctx.signals = {
-        watch: async (i, n, h) => { if (h && h.statusCarSpeed2) { speedH = h.statusCarSpeed2; speedH({ speedVehicleCentreOfGravity: 0 }); } if (h && h.statusBattery2) batH = h.statusBattery2; if (h && h.statusSearchSwitch1) { rockerH = h.statusSearchSwitch1; rockerIface = i + '/' + n; } if (h && h.ZBETouchFrontSide) car.padH = h.ZBETouchFrontSide; return {}; },
+        watch: async (i, n, h) => { if (h && h.statusCarSpeed2) { speedH = h.statusCarSpeed2; speedH({ speedVehicleCentreOfGravity: 0 }); } if (h && h.statusSearchSwitch1) { rockerH = h.statusSearchSwitch1; rockerIface = i + '/' + n; } if (h && h.ZBETouchFrontSide) car.padH = h.ZBETouchFrontSide; return {}; },
         proxy: async (i) => ({ i }),
         set: async (p, f, v) => { car.sets.push(p.i + '.' + f + '=' + v.controlTouchActiveFrontSide); },
-        call: async (p, m) => (m === 'getListMainSinks' ? { listMainSinks: car.sinks, amError: 'E_OK' }
+        call: async (p, m, params) => (m === 'getListMainSinks' ? { listMainSinks: car.sinks, amError: 'E_OK' }
             : m === 'getListMainSinkSoundProperties' ? { listSoundProperties: car.sinkProps, amError: 'E_OK' }
+            : m === 'sendTasuRequest' ? tasu(params)
             : Promise.reject(new Error('no ' + m))),
         on: async (p, name, fn) => { car.ev[name] = fn; },
     };
@@ -630,11 +642,32 @@ async function appFrames() {
         disp.pageTargets.find((t) => t.key === 'ov:sbskip').run();
         await lastIs(d, { cmd: 'seek', ms: 60000 }, 'Skip jumps to its end');
         d.send({ ev: 'extras', id: 'aaa', chapters: [], segments: [] });
-        // the 12 V battery under the setting (65 %) while parked and playing: paused, with why
+        // the 12 V battery under the setting (11 V) while parked and playing, three reads in a row: paused, with why. Its
+        // voltage came from the engine unit's F442 (5853 refused), asked with 22 only. One low read alone pauses nothing
+        assert.ok(batt.reqs.length >= 2 && batt.reqs.every((q) => /^22 /.test(q)), 'voltage reads only: ' + batt.reqs.slice(0, 4));
+        assert.ok(batt.reqs.indexOf('22 12/f442') >= 0, 'F442 found: ' + batt.reqs.slice(0, 4));
         const nPause = d.cmds('pause').length;
-        batH({ conditionBatteryChargingCondition: 62 });
-        await until(() => d.cmds('pause').length > nPause, 2500, 'low 12 V battery pauses');
-        batH({ conditionBatteryChargingCondition: 90 });
+        const still = setInterval(() => speedH({ speedVehicleCentreOfGravity: 0 }), 1000);   // parked (a speed older than 5 s: moving)
+        batt.mv = 10800;
+        await sleep(1100);   // one or two reads
+        batt.mv = 12600;
+        await sleep(1200);
+        assert.strictEqual(d.cmds('pause').length, nPause, 'one low read (a start\'s dip) pauses nothing');
+        batt.mv = 11200;   // under 11.3 V: a warning, still playing
+        const toastSays = async (re, what) => {
+            for (const end = Date.now() + 5000; ; await sleep(50)) {
+                car.drawn.length = 0; await hu.loopFn();
+                if (car.drawn.some((x) => re.test(x))) return;
+                if (Date.now() > end) throw new Error('timed out: ' + what);
+            }
+        };
+        await toastSays(/11\.2 V - it pauses under 11\.0 V/, 'a warning near 11 V');
+        assert.strictEqual(d.cmds('pause').length, nPause, 'the warning pauses nothing');
+        batt.mv = 10800;
+        await until(() => d.cmds('pause').length > nPause, 5000, 'low 12 V battery pauses (three reads, a second apart here)');
+        await toastSays(/10\.8 V - paused/, 'the volts said');
+        clearInterval(still);
+        batt.mv = 12600;
         await hu.loopFn();
         console.log('ok   SponsorBlock Skip button (ask), 12 V battery guard');
         disp.onTap(800, 300);

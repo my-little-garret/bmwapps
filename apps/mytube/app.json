@@ -2,7 +2,7 @@
   "id": "driveview",
   "title": "MyTube",
   "description": "Video in the car: an unofficial client for YouTube. Your Home, Subscriptions, Watch later, History and playlists (signed in on the car), search, channels and chapters; the sound through the car's media player, the picture only while parked (a podcast view while driving). Needs the driveview-d tool.",
-  "version": "0.1.20",
+  "version": "0.1.21",
   "license": "GPL-3.0-or-later",
   "vendor": "custom",
   "loggingId": "OADV",
@@ -10,9 +10,6 @@
   "signals": {
     "de.bmw.infotainment.vehicle.Vehicle2": {
       "statusCarSpeed2": "rs"
-    },
-    "de.bmw.infotainment.vehicle.CDS": {
-      "statusBattery2": "rs"
     },
     "de.bmw.infotainment.controlelements.SteeringWheelPushButton": {
       "statusSearchSwitch1": "rs",
@@ -24,6 +21,16 @@
     },
     "de.bmw.infotainment.ControllerElements": {
       "ZBETouchFrontSide": "rs"
+    },
+    "com.harman.infotainment.systemfunctions.tasu.tasu.InternalTasu": {
+      "_instances": "SystemFunctionsInternalTasuInst1",
+      "_methods": [
+        "sendTasuRequest"
+      ],
+      "_broadcasts": [
+        "sendTasuResponse"
+      ],
+      "_optional": "the 12 V battery's voltage (read only), for pausing a video while parked when the battery runs low"
     },
     "org.genivi.am.commandinterface.CommandControl": {
       "_instances": "1",
@@ -442,22 +449,18 @@
       "default": false
     },
     {
-      "key": "battery",
-      "label": "Parked: pause when the 12 V battery is under",
+      "key": "battery_v",
+      "label": "Parked: pause when the 12 V battery voltage is under",
       "type": "choice",
-      "default": "65",
+      "default": "11",
       "options": [
         [
-          "60",
-          "60 %"
+          "11",
+          "11.0 V"
         ],
         [
-          "65",
-          "65 %"
-        ],
-        [
-          "70",
-          "70 %"
+          "11.5",
+          "11.5 V"
         ],
         [
           "0",
