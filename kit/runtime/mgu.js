@@ -610,6 +610,8 @@ async function runInner(impl) {
         hideButton(id, hide) { display.hideButton(id, hide); },
         /** onPageFocus(fn): fn(key | null) when the controller lands on the page's target key (cv.target) where the kit runs the screen: the app can scroll it into view. */
         onPageFocus(fn) { display.onPageFocus = fn; },
+        /** onPageDown(fn): fn(key) when a finger comes down on the page's target key (cv.target), before it is a tap or a drag, where the kit runs the screen. */
+        onPageDown(fn) { display.onPageDown = fn; },
         /**
          * onScroll(fn): fn(dy) scrolls a page drawn with cv.scroll = true by dy px (+ = further down), from a
          * finger dragged on it or the controller turned while on it; returns false when already at that end.

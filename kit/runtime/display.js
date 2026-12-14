@@ -513,6 +513,8 @@ class Display {
             const tab = !bar && (this.tabs || []).find(inside);
             const tgt = !bar && !tab && !this.sheet ? (this.pageTargets || []).find(inside) : null;
             const key = bar ? 'bar:' + bar.id : tab ? 'tab:' + tab.i : tgt ? 'tgt:' + tgt.key : this.sheet ? 'sheet:' + (this.sheetTargets || []).findIndex(inside) : null;
+            // a finger just down on a page target (MyTube 0.1.22: the stream lookup starts then, before the tap ends)
+            if (phase === 1 && tgt && this.onPageDown) { try { this.onPageDown(tgt.key); } catch (e) { this.log.error('page down', e); } }
             // a target that tells a tap from a long press (cv.target's hold): its down and its let go, not run
             if (phase === 3 && this.holdTgt) { const h = this.holdTgt, on = !this.dragging && key === this.ownDown; this.holdTgt = null; this.dragging = false; this.ownDown = null; this._hold(h, false, on); return; }
             if (phase === 1 && tgt && tgt.hold && !this.sheet) { this.ownDown = key; this.downAt = { x, y }; this.lastX = x; this.lastY = y; this.dragging = false; this.holdTgt = tgt; this._hold(tgt, true); return; }

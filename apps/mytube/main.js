@@ -296,7 +296,7 @@ mgu.run({
             if (m === 'risk') riskAsk = true;
             if (m !== mode) { dirty = true; if (laid.mode === mode && laid.where[focusKey]) backKey[mode] = focusKey; }   // (a tile of this page)
             mode = m;
-            if (m !== 'player' && m !== 'logs' && m !== 'clock' && m !== 'risk' && m !== 'news' && m !== 'signin') browse = m; else if (m === 'player') wake();
+            if (m !== 'player' && m !== 'logs' && m !== 'clock' && m !== 'risk' && m !== 'news' && m !== 'signin') { browse = m; model.warm(); } else if (m === 'player') wake();   // (0.1.22: a list: History read ahead)
             openFeed(); sync(); labels();
         }
         function goBack(m) {
@@ -309,6 +309,7 @@ mgu.run({
         ctl.on('msg', (m) => {
             model.onMsg(m);
             if (m.ev === 'hello') model.loop(repeatOn());   // Repeat holds per connection on the service: said again on each hello
+            if (m.ev === 'hello' && mode === browse) model.warm();   // 0.1.22: the app (back) on a list
             if (remote) remote.onMsg(m);
             if (m.ev === 'error') log.warn('driveview-d: ' + m.msg);
             if (m.ev === 'state') log.info('driveview-d: ' + m.state + (m.id ? ' ' + m.id : ''));
@@ -1518,6 +1519,13 @@ mgu.run({
             // a finger drags the page; the knob goes tile to tile (onPageFocus scrolls), no page-wide scroll place
             if (cv.own && st.max > 0) cv.scroll = { tiles: true };
         }
+        // 0.1.22: a finger down on a video's tile: its stream lookup starts now (a touch gives no resting focus, below; the
+        // car's QR log of 2026-12-14: touch only, no lookup ahead). A drag that starts on one asks it too (one at a time)
+        if (ctx.onPageDown) ctx.onPageDown((key) => {
+            const vid = mode !== 'player' && /^[a-z]+:\d+:([A-Za-z0-9_-]{11})$/.exec(key || '');
+            const lw = vid && laid.mode === mode && laid.where[key], lr = lw && laid.rows[lw.ri].items[lw.i];
+            if (vid && playable(lr)) model.prefetch(vid[1]);
+        });
         // the controller on a tile: its shelf turned and the page scrolled so that it shows whole
         if (ctx.onPageFocus) ctx.onPageFocus((key, how) => {
             if (key !== focusKey) dirty = true;

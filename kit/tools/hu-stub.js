@@ -90,6 +90,7 @@ function headUnit(stage, o) {
         sheet: (sh) => display.openSheet(sh),
         hideButton(id, hide) { display.hideButton(id, hide); },
         onPageFocus(fn) { display.onPageFocus = fn; },
+        onPageDown(fn) { display.onPageDown = fn; },
         onScroll(fn) { display.onScroll = fn; },
         onLayout(fn) { display.onLayout(fn); },
         controller: { grab(on) { display.grab(on); }, onInput(fn) { display.onCcu = fn; } },

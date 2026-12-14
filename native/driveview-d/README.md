@@ -44,6 +44,18 @@ Every internet request runs as the daemon's fetch uid (below, "Internet: the fet
   three also wait for the video's start (`VSTART_MS`, 4 s, at most `HOLD_S`, 4 s, past the head), so they do not take
   the link from it. The daemon starts on `audio_head` (or `audio_ready`) + `startVideoMs` of video (4 s since 0.1.16,
   6 s before), playing the head.
+- Head from a point (0.1.17): a stream fetch with `--start-ms` 15 s or more in (a resume, a quality restart there) makes
+  the head from that point instead (`resume_head`): the m4a's `sidx` gives the fragment holding 3 s before it, its
+  fragments are fetched on one kept connection until they cover max(20 s, 1.5 x the whole file's estimated time at
+  that rate, at most 90 s) past the start, and `audio.head.m4a` is silent AAC frames up to that fragment's time, then
+  those samples: the player's times stay the video's. It says `audio_head {ms, bytes, from}` (`from`: where the real
+  audio starts); a seek (or a resume) before `from` waits for `audio.m4a` as one past the head does. Before, the head
+  always began at 0 and rarely reached a resume point: the car waited for the whole `audio.m4a` (8 s more at 5:20 of a
+  41-min video, 2026-12-14). No `sidx`, not AAC-LC (one or two channels) or any failure: the head from 0 as before.
+- Startup's log (0.1.17): `startup lookup_done` (the play's lookup ready: its `info` line, no longer the process's exit),
+  `startup fetch on a ready spare | a spare still loading | no spare`, `startup fetch_start`, and the fetcher's
+  `lookup: visionos 1234 ms; 1240 ms (spare: ready N ms after its start, then idle M ms)` (or `cold: yt-dlp loaded
+  in N ms`), so a slow start's lookup can be told apart from the process it ran in.
 - Startup (0.1.16): a prefetch (the controller resting on a tile, `prefetch`) also reads the account's History
   (`Account.histPlaces`, kept 90 s, a failure 15 s for prefetches only), so the play after it does not wait for that
   request (up to 2.5 s) before its fetch starts; a tile with YouTube's own place (`at`) asks nothing. ytdec starts
@@ -226,7 +238,8 @@ App → daemon (every `case` of `onLine` in `ytd.js`, no more, no fewer: `test_y
 | `{"cmd":"status"}` | → `state` (and `time` when known) |
 | `{"cmd":"search","q":".."}` | → `results` (InnerTube), or `error` `empty search` / `search offline` |
 | `{"cmd":"thumb","id":".."}` | → `thumb` (cache `thumb.rgba` first, else `thumb.js` on the car; nothing if neither works, or if the length is neither 57600 nor 230400) |
-| `{"cmd":"prefetch","id":".."}` | the stream lookup (`ytfetch.py extract`) ahead of a likely play, while the controller rests on a tile; nothing is answered. Skipped when cached, being prepared or looked up in the last 25 min; one at a time (the last one asked waits). Signed in with resume on (0.1.16): also the account's History, once per 90 s, which the play's resume lookup then reads |
+| `{"cmd":"prefetch","id":".."}` | the stream lookup (`ytfetch.py extract`) ahead of a likely play, while the controller rests on a tile; nothing is answered. Skipped when cached, being prepared or looked up in the last 25 min; one at a time (the last one asked waits). Signed in with resume on (0.1.16): also the account's History, once per 90 s, which the play's resume lookup then reads. App 0.1.22 also sends it when a finger touches a tile |
+| `{"cmd":"warm"}` | (0.1.17, cap `warm`) the app shows a list of videos (home, a feed, search results, a channel): signed in with resume on, the account's History is read ahead (once per 90 s, as `prefetch` does), so the next play's resume lookup does not wait for it; nothing is answered. The spare `ytfetch.py serve` is kept, as for any command |
 | `{"cmd":"play","id":"..","rect":"WxH","fill":bool,"at":ms,"quality":q,"skip":[cat],"noUpscale":bool,"next":[{"id","title","channel"}],"live":bool}` | `live` (0.1.15): the tile says it is a live broadcast: no resume point is looked up (below, "Live broadcasts"). Cached and ready: plays; else fetches with `ytfetch.py` (`preparing` + pct, `retry` between tries), plays once playable. `at`: YouTube's own resume point (the tile's `start_s`; none: looked up in the account's History, 2.5 s at most, when signed in; kept 90 s and read ahead by `prefetch` since 0.1.16); `quality`: `360`, `480`, `720`, else auto (720 on Wi-Fi or no uplink known, 480 on phone data); `skip`: the SponsorBlock categories skipped (default `sponsor`, `selfpromo`, `interaction`, `intro`). Starts at the furthest of where this car left it (`positions`, unless finished) and YouTube's point (0.5.4). `noUpscale` true (app 0.6.6, service 0.5.6): ytdec gets `--no-upscale` (the picture at most at the video's own size, no bars; the app draws it where the bars put it), kept over quality restarts. `next` (hud-up-next): the app's upcoming videos (the rest of its row, shelf or playlist), at most 5 kept, video ids only, kept over quality restarts; just before each `playFile` the service gives the player `createPlaylist` (this video, then those) and once `setCombiListMode` `COMPLETE_PLAYLIST`, so the instrument cluster and the head-up display list them. A player that lacks or refuses it: logged once (`cluster list: off`), not asked again until the service restarts, playback unchanged. An older service ignores `next`. The head-up display's top line ("Online source") is the car's label for this player slot: `setDeviceInfoName` was answered OK but left `deviceInfo`'s name empty (type `INT_MASS_STORAGE`, set by the player), so the service does not send it |
 | `{"cmd":"pause"}` / `{"cmd":"resume"}` | `sendButtonEvent PAUSE/PLAY` + ytdec `pause`/`resume` |
 | `{"cmd":"seek","ms":N}` | absolute; `setTime` + ytdec `seek N`. Ignored while a live broadcast plays (0.1.15) |

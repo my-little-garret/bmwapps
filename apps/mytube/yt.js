@@ -9,6 +9,8 @@
  *                         qr_log{app,log}: the service's log with the app's lines, redacted, for the QR codes (cap qrlog)
  *                         hello{app,lang,region?}: on connect, after the rest; the service's caps come back
  *                         health (cap health), related{id} (cap related)
+ *                         prefetch{id}: the stream lookup ahead (the controller resting on a tile, a finger down on one);
+ *                         warm (cap warm, 0.1.22): a list shows, the account's History read ahead
  *                         comments{id} (cap comments), summary{id} (cap summary), gemini_key{key:null}: the Gemini key removed
  *                         library, download{id,meta,quality}, remove{id}, auto_download{max} (cap download)
  *          Daemon -> app: (a played video is deleted from the car once stopped; a download stays until removed and
@@ -381,6 +383,8 @@ class Model {
     }
     /** a stream lookup ahead of a likely play (the daemon skips cached and fresh ones) */
     prefetch(id) { return this.connected && this._known(id) ? this.send({ cmd: 'prefetch', id }) : false; }
+    /** 0.1.22 (cap warm, service 0.1.17): a list shows: the service reads the account's History ahead (a play's resume point) */
+    warm() { return this.connected && this.can('warm') ? this.send({ cmd: 'warm' }) : false; }
     /** the screens draw item id: its thumb asked once (until it comes, or the item goes), if not held; true when asked now */
     wantThumb(id) {
         if (this.thumbs[id] || this.pending.has(id) || !this.connected || !this._known(id)) return false;

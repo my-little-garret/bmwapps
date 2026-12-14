@@ -442,8 +442,8 @@ async function appFrames() {
     { const pres = disp.present.bind(disp); disp.present = (n, cv, si) => { hu.lastCv = cv; return pres(n, cv, si); }; }
     // parked: the car reads 0 km/h (the video gate counts no speed as moving)
     let speedH = null;
-    // the 12 V battery's voltage over the diagnostic transport (volt12.js): the engine unit refuses the battery sensor's
-    // 5853 and answers F442 after a "pending"; every request is kept (read only: 22 and nothing else)
+    // the 12 V battery's voltage over the diagnostic transport (volt12.js): the engine unit answers F442 (asked first since
+    // 0.1.22) after a "pending", refuses anything else; every request is kept (read only: 22 and nothing else)
     const batt = { mv: 12600, reqs: [] };
     function tasu(r) {
         const did = (r.udsData[0] << 8) | r.udsData[1];
@@ -465,6 +465,7 @@ async function appFrames() {
             : m === 'sendTasuRequest' ? tasu(params)
             : Promise.reject(new Error('no ' + m))),
         on: async (p, name, fn) => { car.ev[name] = fn; },
+        onAvailable: async (p, fn) => { fn(true); },   // (0.1.22: volt12 reads once the transport says it is available)
     };
     hu.ctx.scroll = (dy) => disp.scrollPage(dy);
     hu.ctx.pointer = { move: (dx, dy) => disp.pointerMove(dx, dy), tap: () => disp.pointerTap() };
@@ -475,6 +476,7 @@ async function appFrames() {
     // (the stub's ctx predates these: as kit/mgu.js)
     hu.ctx.hideButton = (id, hide) => disp.hideButton(id, hide);
     hu.ctx.onPageFocus = (fn) => { disp.onPageFocus = fn; };
+    hu.ctx.onPageDown = (fn) => { disp.onPageDown = fn; };
     hu.ctx.focus = (k) => disp.focusPage(k);
     // the car's HMI language (kit/mgu.js: CurrentVehicleUnits): en_GB here until WP7 turns it to Russian
     const hmiLang = { now: 'en_GB', fns: [] };
@@ -643,7 +645,7 @@ async function appFrames() {
         await lastIs(d, { cmd: 'seek', ms: 60000 }, 'Skip jumps to its end');
         d.send({ ev: 'extras', id: 'aaa', chapters: [], segments: [] });
         // the 12 V battery under the setting (11 V) while parked and playing, three reads in a row: paused, with why. Its
-        // voltage came from the engine unit's F442 (5853 refused), asked with 22 only. One low read alone pauses nothing
+        // voltage came from the engine unit's F442, asked with 22 only. One low read alone pauses nothing
         assert.ok(batt.reqs.length >= 2 && batt.reqs.every((q) => /^22 /.test(q)), 'voltage reads only: ' + batt.reqs.slice(0, 4));
         assert.ok(batt.reqs.indexOf('22 12/f442') >= 0, 'F442 found: ' + batt.reqs.slice(0, 4));
         const nPause = d.cmds('pause').length;
@@ -1138,6 +1140,26 @@ async function appFrames() {
         await until(() => d.cmds('prefetch').length > prefetchStart, 1800, 'prefetch of the focused tile');
         assert.deepStrictEqual(d.cmds('prefetch').slice(prefetchStart), [{ cmd: 'prefetch', id: 'ABCDEFGHIJK' }]);
         console.log('ok   prefetch: only the tile where focus settles is looked up ahead');
+        // 0.1.22: a finger down on a tile looks it up at once (a touch gives no resting focus); let go elsewhere: no play
+        const nPre1 = d.cmds('prefetch').length, nPlay1 = d.cmds('play').length;
+        const down = Date.now();
+        disp._touch(1, other.x + other.w / 2, other.y + other.h / 2);
+        await until(() => d.cmds('prefetch').length > nPre1, 1000, 'prefetch at the finger\'s down');
+        assert.ok(Date.now() - down < 400, 'no rest of 500 ms first: ' + (Date.now() - down) + ' ms');
+        assert.deepStrictEqual(d.cmds('prefetch').slice(nPre1), [{ cmd: 'prefetch', id: 'ZYXWVUTSRQP' }]);
+        disp._touch(3, -100, -100);
+        await sleep(50);
+        assert.strictEqual(d.cmds('play').length, nPlay1, 'not a tap');
+        console.log('ok   prefetch: a finger down on a tile looks it up at once');
+        // 0.1.22 warm: a list shown asks the service to read the History ahead - only a service that says it can
+        assert.strictEqual(d.cmds('warm').length, 0, 'no cap warm: never sent');
+        d.send({ ev: 'hello', service: '0.1.17', caps: ['loop', 'warm'] });
+        await until(() => d.cmds('warm').length === 1, 1000, 'warm on hello, on a list');
+        hu.handlers.BTN_RESULTS();
+        await hu.loopFn();
+        await until(() => d.cmds('warm').length === 2, 1000, 'warm on showing a list');
+        assert.deepStrictEqual(d.cmds('warm')[1], { cmd: 'warm' });
+        console.log('ok   warm: on hello and on each list shown, with cap warm only');
         // When a tile's video ends, the app plays the next one in its row after 5 s.
         tile.run();
         await until(() => (d.cmds('play').slice(-1)[0] || {}).id === 'ABCDEFGHIJK', 2000, 'played');

@@ -1331,5 +1331,123 @@ class FetchStream(unittest.TestCase):
         self.assertEqual(recs[0][0], lay['frags'][k][1])
 
 
+# ---------------------------------------------------------------- 0.1.17: the audio head from a point (resume_head)
+
+def pcm(path, ss, n):
+    """n s of path's audio from ss, as 16-bit stereo samples"""
+    import array
+    return array.array('h', subprocess.run([FF, '-v', 'error', '-ss', str(ss), '-i', path, '-t', str(n), '-f', 's16le',
+                                            '-ac', '2', '-'], check=True, capture_output=True).stdout)
+
+
+@unittest.skipUnless(FF, 'needs ffmpeg')
+class ResumeHead(unittest.TestCase):
+    """a 60 s AAC-LC stereo DASH m4a (2 s fragments, a sidx as YouTube's), a tone rising with time so every second
+    sounds different, over the Range server"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(dir=TMP)
+        raw = os.path.join(cls.tmp, 'raw.m4a')
+        ff('-f', 'lavfi', '-i', "aevalsrc='0.5*sin(2*PI*(200+10*t)*t)':s=44100:d=60", '-ac', '2', '-c:a', 'aac',
+           '-b:a', '128k', '-frag_duration', '2000000', '-movflags', 'empty_moov+default_base_moof', raw)
+        with open(raw, 'rb') as f:
+            cls.raw = f.read()
+        cls.data, cls.info = streamable(cls.raw)
+        cls.full = os.path.join(cls.tmp, 'full.m4a')
+        src = os.path.join(cls.tmp, 'src.m4a')
+        with open(src, 'wb') as f:
+            f.write(cls.data)
+        ytfetch.flatten_m4a(src, cls.full)
+        cls.srv = RangeServer(('127.0.0.1', 0), _H)
+        cls.srv.data = cls.data
+        cls.url = f'http://127.0.0.1:{cls.srv.server_address[1]}/a.m4a'
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+        shutil.rmtree(cls.tmp)
+
+    def setUp(self):
+        self.srv.seen, self.srv.script, self.srv.dead = [], [], set()
+        self.f = {'url': self.url, 'filesize': len(self.data), 'format_id': '140', 'http_headers': {}, 'acodec': 'mp4a.40.2'}
+
+    def head(self, start_ms, data=None):
+        dst = os.path.join(tempfile.mkdtemp(dir=self.tmp), 'audio.head.m4a')
+        f = dict(self.f, filesize=len(data)) if data is not None else self.f
+        if data is not None:
+            self.srv.data = data
+            self.addCleanup(setattr, self.srv, 'data', self.data)
+        return ytfetch.resume_head(f, f['filesize'], start_ms, dst), dst
+
+    def test_fixture_shape(self):
+        self.assertGreaterEqual(len(self.info['offsets']), 25)
+        self.assertEqual(self.info['ts'], 44100)
+
+    def test_the_audio_around_the_start_as_the_full_file_silence_before(self):
+        (n, end, frm), dst = self.head(30000)
+        self.assertEqual(n, os.path.getsize(dst))
+        self.assertTrue(30000 - ytfetch.RESUME_BACK_MS - 2200 <= frm <= 30000 - ytfetch.RESUME_BACK_MS, frm)
+        self.assertTrue(30000 + ytfetch.HEAD_MIN_MS <= end <= 60100, end)   # (a fast local link: the 20 s floor)
+        with open(dst, 'rb') as fh:
+            self.assertEqual([t for t, _, _ in ytfetch.boxes(fh.read())], [b'ftyp', b'moov', b'mdat'])
+        r = subprocess.run([FF, '-v', 'error', '-xerror', '-i', dst, '-f', 'null', '-'], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stderr), (0, ''))
+        dur = float(subprocess.run([FF.replace('ffmpeg', 'ffprobe'), '-v', 'error', '-show_entries', 'format=duration',
+                                    '-of', 'csv=p=0', dst], check=True, capture_output=True, text=True).stdout)
+        self.assertAlmostEqual(dur, end / 1000, delta=0.05)
+        for at in (30.0, frm / 1000 + 0.5, end / 1000 - 2.5):   # the same samples at the same times as audio.m4a
+            a, b = pcm(dst, at, 2), pcm(self.full, at, 2)
+            self.assertEqual(len(a), len(b))
+            self.assertTrue(a == b, f'differs at {at} s')
+            self.assertGreater(max(map(abs, b)), 1000, 'a tone there')
+        self.assertEqual(max(map(abs, pcm(dst, 1, frm / 1000 - 1.5))), 0, 'silent before its audio')
+        # only the head and the fragments from the start's one were asked, not the audio before it
+        lay = ytfetch.stream_layout(lambda s, e: self.data[s:e])
+        first = lay['frags'][max(i for i, (_, ms) in enumerate(lay['frags']) if ms <= frm + 1)][0]
+        self.assertGreater(first, ytfetch.HEAD_BYTES * 3)
+        for _, r, _ in self.srv.seen:
+            s0, e0 = (int(x) for x in r.split('=')[1].split('-'))
+            self.assertTrue(e0 < ytfetch.HEAD_BYTES + 8192 or s0 >= first, (r, first))
+        self.assertIn(str(first), [x[1].split('=')[1].split('-')[0] for x in self.srv.seen], 'its audio from that fragment on')
+
+    def test_a_start_in_the_first_fragments_and_near_the_end(self):
+        (_, end, frm), _ = self.head(ytfetch.RESUME_HEAD_FROM_MS)
+        self.assertLessEqual(frm, ytfetch.RESUME_HEAD_FROM_MS - ytfetch.RESUME_BACK_MS)
+        (_, end, frm), dst = self.head(58000)   # its end: the file's
+        self.assertAlmostEqual(end, 60000, delta=100)
+        self.assertTrue(pcm(dst, 57, 2) == pcm(self.full, 57, 2))
+
+    def test_none_where_it_cannot_be_made(self):
+        self.assertIsNone(self.head(30000, data=self.raw)[0], 'no sidx (the raw ffmpeg file)')
+        with mock.patch.object(ytfetch, 'SILENT_AAC', {}):
+            self.assertIsNone(self.head(30000)[0], 'no silent frame for its channels')
+        self.srv.script = [403]
+        with self.assertRaises(ytfetch.HTTPStatus):
+            self.head(30000)
+
+    def test_audio_ranged_says_the_head_with_from_then_fetches_the_whole_file(self):
+        out = tempfile.mkdtemp(dir=self.tmp)
+
+        class Ya:
+            def process_ie_result(self, i, download):
+                return dict(i)
+        info = dict(self.f, protocol='http')
+        for start, from_head in ((30000, True), (ytfetch.RESUME_HEAD_FROM_MS - 1, False)):
+            for n in os.listdir(out):
+                os.remove(os.path.join(out, n))
+            a = types.SimpleNamespace(dir=out, start_ms=start)
+            evs = events(lambda: ytfetch.audio_ranged(a, Ya(), info, {'duration_s': 60}))
+            heads = [e for e in evs if e['ev'] == 'audio_head']
+            self.assertEqual(len(heads), 1, evs)
+            self.assertEqual('from' in heads[0], from_head, heads)
+            if from_head:
+                self.assertTrue(heads[0]['from'] <= start < heads[0]['ms'], heads)
+            with open(os.path.join(out, 'audio.src.m4a'), 'rb') as f:
+                self.assertEqual(f.read(), self.data, 'the whole file after it, as before')
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -17,6 +17,7 @@
 // "live" at start (0.1.15): a live broadcast: meta live:true and no length, audio_head {ms 60000, file audio.live.0.m4a}, never
 // audio_ready; <ctl> "live1": audio_live {ms 120000, file audio.live.1.m4a}; "live2": also audio_live {ms 150000, file
 // audio.live.2.m4a, final: true}; "done": the broadcast's end as ytfetch.py says it (video renamed, done).
+// <ctl>.headfrom "from,end" (0.1.17) with "head" / "hold": audio_head {ms: end, bytes, from} (a head from a point).
 const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
@@ -37,7 +38,11 @@ const id = args[args.length - 2];
 let dir = args[args.length - 1];
 if (args[0] === 'extract') {
     fs.writeFileSync(ctl + '.extract', JSON.stringify({ argv: args, served: served }));
-    setTimeout(() => { try { fs.mkdirSync(path.dirname(dir)); } catch (e) { if (e.code !== 'EEXIST') throw e; } fs.writeFileSync(dir, JSON.stringify({ id: id })); say({ ev: 'info', id: id }); }, 150);
+    // <ctl>.linger (0.1.17): the process stays that many ms after its info line (Python's exit after yt-dlp, on the car)
+    let linger = 0;
+    try { linger = Number(fs.readFileSync(ctl + '.linger', 'utf8')) || 0; } catch (e) { /* none */ }
+    setTimeout(() => { try { fs.mkdirSync(path.dirname(dir)); } catch (e) { if (e.code !== 'EEXIST') throw e; } fs.writeFileSync(dir, JSON.stringify({ id: id })); say({ ev: 'info', id: id }); if (linger) setTimeout(() => process.exit(0), linger); }, 150);
+    if (linger) setInterval(() => {}, 1000);   // (alive until then, stdin closed or not)
     return;
 }
 const mode = () => { try { return fs.readFileSync(ctl, 'utf8').trim(); } catch (e) { return ''; } };
@@ -72,7 +77,13 @@ if (!videoOnly) steps.push(
     () => { failStart(); fs.writeFileSync(path.join(dir, 'audio.m4a.part'), 'a'); say({ ev: 'audio', pct: 50 }); },
     () => {
         if (live) { fs.writeFileSync(path.join(dir, 'audio.live.0.m4a'), 'l0'); say({ ev: 'audio_head', ms: 60000, bytes: 1, file: 'audio.live.0.m4a' }); }
-        else if (withHead) { fs.writeFileSync(path.join(dir, 'audio.head.m4a'), 'h'); say({ ev: 'audio_head', ms: 60000, bytes: 1 }); } else audioReady();
+        else if (withHead) {
+            // 0.1.17: <ctl>.headfrom "from,end": a head from a point, audio_head {ms: end, from} (ytfetch.py resume_head)
+            let hf = null;
+            try { hf = fs.readFileSync(ctl + '.headfrom', 'utf8').split(',').map(Number); } catch (e) { /* from 0 */ }
+            fs.writeFileSync(path.join(dir, 'audio.head.m4a'), 'h');
+            say(hf ? { ev: 'audio_head', ms: hf[1], bytes: 1, from: hf[0] } : { ev: 'audio_head', ms: 60000, bytes: 1 });
+        } else audioReady();
     });
 else steps.push(failStart);
 steps.push(

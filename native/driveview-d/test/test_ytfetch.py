@@ -1301,6 +1301,30 @@ class Node22LastTry(unittest.TestCase):
         up = {'id': 'TestVideo01', 'live_status': 'is_upcoming', 'formats': []}
         self.assertEqual(self.run_tries({'visionos': up}, '/n22')[0], ['visionos'])
 
+    def test_the_lookup_line(self):
+        """0.1.17: extract says each try's time and how the process got yt-dlp, once, on stderr (the QR log)"""
+        answers = {'visionos': self.BAD, 'default': self.OK}
+
+        class YDL:
+            def __init__(self, p):
+                self.p = p
+
+            def extract_info(self, url, download, process):
+                return dict(answers['visionos' if self.p.get('extractor_args') else 'default'])
+        a = SimpleNamespace(cache_dir='/tmp', node=None, avc1=False)
+        err, old = io.StringIO(), sys.stderr
+        sys.stderr, ytfetch.PROC['how'] = err, 'spare: ready 1200 ms after its start, then idle 0 ms'
+        try:
+            ytfetch.extract(type('M', (), {'YoutubeDL': YDL}), a, 'https://www.youtube.com/watch?v=TestVideo01')
+            ytfetch.extract(type('M', (), {'YoutubeDL': YDL}), a, 'https://www.youtube.com/watch?v=TestVideo01')
+        finally:
+            sys.stderr, ytfetch.PROC['how'] = old, None
+        lines = err.getvalue().splitlines()
+        self.assertEqual(len(lines), 2, lines)
+        self.assertRegex(lines[0], r'^lookup: visionos \d+ ms, nothing playable, default clients \d+ ms; \d+ ms '
+                                   r'\(spare: ready 1200 ms after its start, then idle 0 ms\)$')
+        self.assertRegex(lines[1], r'^lookup: visionos \d+ ms, nothing playable, default clients \d+ ms; \d+ ms$', 'said once')
+
 
 class StartupScheduling(unittest.TestCase):
     def test_audio_starts_before_video_index_only_when_needed(self):

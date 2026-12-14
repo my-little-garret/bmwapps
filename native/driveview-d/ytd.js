@@ -27,13 +27,13 @@ const MEDIA_FILES = ['audio.m4a', 'index.bin', 'video.h264'];
 const VIDEO_DIR_MODE = 0o711;
 // thumb.rgba length -> [w, h]: 160x90 in caches from older proxies, 320x180 since 0.1.6
 const THUMB_SIZES = { 57600: [160, 90], 230400: [320, 180] };
-const VERSION = '0.1.16';   // component.json's (test_ytd.js checks): sent with a log report
+const VERSION = '0.1.17';   // component.json's (test_ytd.js checks): sent with a log report
 // the day this build was released (UTC), bumped with VERSION at each release (tools/release.py refuses one in the
 // future). A head unit clock before it is provably wrong: only then does TLS skip the certificate dates (certTime)
 const BUILT = '2026-12-14';
 // what `hello` says this build answers for real. The frozen names: health, related, hist (feed hist|liked), ytdlp,
 // remote, proxy, stream, download (library, download, remove, auto_download). A package adds its name here (through the integrator) once its command works
-const CAPS = ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'qrlog'];
+const CAPS = ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'qrlog', 'warm'];
 const LANG_RE = /^[a-z]{2}$/, REGION_RE = /^[A-Z]{2}$/;   // hello's lang ("ru") and region ("RU")
 // the log relay (send_logs posts <REPORT_URL>/v1/report): the only place reports go. MGU_YT_REPORT_URL or opts.reportUrl override it
 const REPORT_URL = '';
@@ -1915,22 +1915,35 @@ Daemon.prototype.infoFile = function (id) { return path.join(this.opts.cacheDir,
 Daemon.prototype.freshInfo = function (id) {
     try { return Date.now() - fs.statSync(this.infoFile(id)).mtime.getTime() < this.opts.infoMaxMs; } catch (e) { return false; }
 };
+// 0.1.17 (cap warm): the app shows a list of videos (home, a feed, results, a channel): the History's places read ahead
+// (Account.histPlaces, kept 90 s) for the next play's resume lookup; a touch on a tile gives too little time for it.
+// (onLine keeps the spare for every command.) Also a prefetch's.
+Daemon.prototype.warm = function () {
+    if (!this.opts.resume || !this.account.load()) return undefined;
+    const k = this.account.histKept, p = this.account.histPlaces(true);
+    if (p !== (k && k.p)) p.catch((e) => this.log('history ahead: ' + e.message));   // once per request, not per call
+    return undefined;
+};
 // noHist: play's own call (it asks the History itself, only when its tile has no place)
 Daemon.prototype.prefetch = function (id, noHist) {
     if (!ID_RE.test(String(id))) return undefined;
     // 0.1.16: the History's places too (Account.histPlaces, kept 90 s), which the play's resume lookup reads
-    if (!noHist && this.opts.resume && this.account.load()) {
-        const k = this.account.histKept, p = this.account.histPlaces(true);
-        if (p !== (k && k.p)) p.catch((e) => this.log('history ahead: ' + e.message));   // once per request, not per tile
-    }
+    if (!noHist) this.warm();
     if (!this.opts.spare) return undefined;
     if (this.extracting) { if (this.extracting.id !== id) this.nextPrefetch = id; return undefined; }
     if (isPlayable(path.join(this.opts.cacheDir, id)) || this.preparing === id || this.freshInfo(id)) return undefined;
     // info/ and its stale files: the fetcher makes and prunes them (extract), root never writes below ytdlp/
     const child = this.spawnJob(['extract', '--cache-dir', this.ytc()].concat(this.pyzArgs(), ['--', id, this.infoFile(id)]));
     this.keepWarm(); // the play after this lookup finds a spare, not a cold start (the 5 s poll was too late)
-    const x = this.extracting = { id: id, child: child, done: null };
+    // 0.1.17: ready at its "info" line (the file is in place then), not at the process's exit (Python's shutdown after
+    // yt-dlp, a few hundred ms on the car, held the play's fetch); startup: the play waiting for it (its lookup_done)
+    const x = this.extracting = { id: id, child: child, done: null, ready: null, startup: null };
+    let readyNow = null;
+    x.ready = new Promise((r) => { readyNow = r; });
+    const ready = () => { if (x.startup) this.markStartup(x.startup, 'lookup_done'); readyNow(); };
+    readline.createInterface({ input: child.stdout }).on('line', (l) => { if (/^\{"ev": ?"info"/.test(l)) ready(); });
     x.done = new Promise((r) => child.on('close', r)).then(() => {
+        ready();
         if (this.extracting !== x) return;
         this.extracting = null;
         const n = this.nextPrefetch;
@@ -1938,7 +1951,6 @@ Daemon.prototype.prefetch = function (id, noHist) {
         if (n) this.prefetch(n, true);   // (its History was asked when it came)
     });
     child.on('error', (e) => this.log('prefetch: ' + e.message));
-    child.stdout.resume();
     readline.createInterface({ input: child.stderr }).on('line', (l) => this.log('ytfetch (prefetch): ' + l));
     return undefined;
 };
@@ -2226,6 +2238,7 @@ Daemon.prototype.onLine = function (line) {
     if (typeof m.id === 'string') this.see(m.cmd === 'playlist' ? 'p' : m.cmd === 'channel' ? 'c' : 'v', m.id);
     switch (m.cmd) {
     case 'prefetch': return this.prefetch(m.id);
+    case 'warm': return this.warm();   // 0.1.17
     case 'positions': return this.sendPositions();
     case 'status': this.sendState(); if (this.total) this.emit({ ev: 'time', elapsed: this.elapsed, total: this.total }); this.sendExtras(); return undefined;   // (a restarted app: the playing video's chapters too)
     case 'ytdlp': return typeof m.auto === 'boolean' ? this.setYtdlpAuto(m.auto) : this.sendYtdlp();
@@ -3433,7 +3446,9 @@ Daemon.prototype.play = async function (id, rect, fill, at, quality, skip, resto
     }
     // the stream lookup (yt-dlp, the longest step before the first byte) starts now, while the last video stops and
     // History says where to resume: the fetch below waits for it and reads its info file (--info) instead of looking up
+    if (startup && this.freshInfo(id)) this.log('startup: the lookup was made ahead');
     this.prefetch(id, true);
+    if (startup && this.extracting && this.extracting.id === id) this.extracting.startup = startup;   // (0.1.17: its lookup_done)
     // no YouTube position on the tile (Continue watching): ask the account's History, 2.5 s at most, meanwhile the stop
     const ask = !restore && !live && this.opts.resume && !(Number(at) > 10000) && this.account.load()
         ? withTimeout(this.account.resumeAt(id), 2500, 'history').catch((e) => { this.log('resume: ' + e.message); return 0; }) : null;
@@ -3480,7 +3495,7 @@ Daemon.prototype.play = async function (id, rect, fill, at, quality, skip, resto
         for (let k = 0; ; k++) {
             try {
                 const x = this.extracting;   // its lookup is nearly there: wait for it rather than redo it
-                if (x && x.id === id) await withTimeout(x.done, 12000, 'prefetch').catch(() => undefined);
+                if (x && x.id === id) await withTimeout(x.ready || x.done, 12000, 'prefetch').catch(() => undefined);
                 if (gen !== this.gen) return undefined;
                 headMs = await this.fetchVideo(id, dir, k ? 'retry' : undefined);
                 break;
@@ -3524,7 +3539,7 @@ Daemon.prototype.play = async function (id, rect, fill, at, quality, skip, resto
         // never connect before the leftover sweep; a car without the services: the line that says so
         await withTimeout(this.ready, 10000, 'audio service').catch((e) => { throw this.audio.unsupported ? new Error(this.audio.unsupported) : e; });
         if (gen !== this.gen) return undefined;
-        if (headMs !== null && !this.fullReady) this.head = { ms: this.cur.live && this.cur.liveMs > 0 ? this.cur.liveMs : headMs };
+        if (headMs !== null && !this.fullReady) this.head = { ms: this.cur.live && this.cur.liveMs > 0 ? this.cur.liveMs : headMs, from: this.cur.live ? 0 : this.cur.headFrom || 0 };
         if (own.paused) { // paused while it started (a paused quality restart): no sound until resume starts it at ms
             if (this.restart === own) this.restart = null;
             this.paused = true;
@@ -3601,7 +3616,7 @@ Daemon.prototype.startAudio = async function (file, gen) {
     this.livePlayer(file);
     let size = '?';
     try { size = fs.statSync(file).size; } catch (e) { /* missing: playFile says so */ }
-    this.log('audio: ' + path.basename(file) + ' (' + size + ' B) to the player');
+    this.log('audio: ' + path.basename(file) + ' (' + size + ' B' + (this.headFile && this.head && this.head.from ? ', from ' + this.head.from + ' ms' : '') + ') to the player');
     try {
         return await this.audio.play(file);
     } catch (e) {
@@ -3727,12 +3742,16 @@ Daemon.prototype.fetchVideo = function (id, dir, how, at) {
         const sargs = !stream ? [] : ['--stream', this.opts.streamAheadMs + ',' + this.opts.streamBehindMs]
             .concat(vram ? ['--video-dir', vram, '--budget', String(this.opts.ramBudget)] : [], startMs > 0 ? ['--start-ms', String(startMs)] : [],
                 at && at.videoOnly ? ['--video-only'] : []);
+        // 0.1.17: the start's fetch on a spare that is ready, one still loading yt-dlp, or none (Python starts now)
+        if (c.startup && !c.startup.phases.has('fetch_start')) this.log('startup fetch on ' + (!this.spare ? 'no spare' : this.spare.warm ? 'a ready spare' : 'a spare still loading'));
+        this.markStartup(c.startup, 'fetch_start');
         const child = this.spawnJob(['fetch', '--cache-dir', this.ytc(), '--height', String(this.cur.height || 720)].concat(this.avc1Only ? ['--avc1'] : [], info, sargs, this.pyzArgs(), ['--', id, dir]));
         if (child.stdin) child.stdin.on('error', () => { /* it ended: close says */ });
         this.fetcher = child;
         this.preparing = id;
         this.fetchedMs = stream ? startMs : 0;
         if (stream) { c.stream = true; c.lowMs = startMs; c.fedMax = startMs; }
+        if (!again) c.headFrom = 0;
         let audio = again && this.fullReady, head = null, done = false, started = again, err = null, ytdecAgain = again;
         const pct = (p) => {
             p = Math.min(99, Math.max(this.pct, Math.round(p)));
@@ -3801,7 +3820,10 @@ Daemon.prototype.fetchVideo = function (id, dir, how, at) {
             } else if (m.ev === 'audio') pct(0.7 * (Number(m.pct) || 0));
             else if (m.ev === 'audio_head' && Number(m.ms) > 0) {
                 if (c.live && LIVE_FILE_RE.test(String(m.file))) { c.liveFile = m.file; c.liveMs = Number(m.ms); }
-                if (head === null) { this.markStartup(c.startup, 'audio_ready'); head = Number(m.ms); pct(70); }
+                // 0.1.17: a head from a point (`from`: its real audio's start, silent before) only for a start inside it
+                const from = Number(m.from) || 0;
+                if (head === null && from > startMs) this.log('fetch ' + id + ': a head from ' + from + ' ms for a start at ' + startMs + ': not used');
+                else if (head === null) { this.markStartup(c.startup, 'audio_ready'); head = Number(m.ms); c.headFrom = from; pct(70); }
             } else if (m.ev === 'audio_live' && c.live && LIVE_FILE_RE.test(String(m.file)) && Number(m.ms) > 0) {
                 if (started) this.onLiveAudio(m.file, Number(m.ms), m.final === true);
                 else { c.liveFile = m.file; c.liveMs = Number(m.ms); c.liveFinal = m.final === true; if (head === null) head = c.liveMs; }
@@ -4035,7 +4057,7 @@ Daemon.prototype.resume = async function () {
     if (this.headWait) return; // still past the head: ytdec and the player stay paused until the switch
     // paused past the head before its first tick (a deep resume, HKYYWJ 2026-11-28): the head replayed there got a setTime
     // past its end, then ITEM_UNPLAYABLE. Wait for audio.m4a as a seek there would
-    if (this.head && this.stoppedAt > this.head.ms - this.opts.headMarginMs) return this.waitFull(this.stoppedAt);
+    if (this.head && (this.stoppedAt > this.head.ms - this.opts.headMarginMs || this.stoppedAt < (this.head.from || 0))) return this.waitFull(this.stoppedAt);
     if (this.stoppedAt !== null && this.stoppedAt !== undefined) return this.replayAt('resume'); // the player stopped mid-file
     this.toYtdec('resume');
     await this.audio.button('PLAY');
@@ -4145,7 +4167,7 @@ Daemon.prototype.seek = async function (ms) {
     }
     // shortcut: once waiting, a seek back into the head still waits for audio.m4a (a few s), simpler than replaying the head
     if (this.headWait) return this.checkBuffering();
-    if (this.head && !this.switching && ms > this.head.ms - this.opts.headMarginMs) return this.waitFull(ms);
+    if (this.head && !this.switching && (ms > this.head.ms - this.opts.headMarginMs || ms < (this.head.from || 0))) return this.waitFull(ms);   // (0.1.17: before a head from a point: silence there)
     this.checkBuffering();
     if (this.stoppedAt !== null && this.stoppedAt !== undefined) { this.stoppedAt = ms; return undefined; } // resume() replays there
     await this.audio.seek(ms);

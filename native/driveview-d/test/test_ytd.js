@@ -1135,6 +1135,51 @@ async function main() {
         await seekBackBeforeStream('WP8BEFORE02', 90000, false);
     });
 
+    // 0.1.17 (car, 2026-12-14: a resume at 5:20 waited 8 s for the whole audio.m4a, the head from 0 ending at 3:16)
+    await t('0.1.17 head from a point: a resume plays on it (no wait for audio.m4a); a seek before its audio waits for audio.m4a', async () => {
+        const was = d.opts.resume;
+        d.opts.resume = true;
+        try {
+            fs.writeFileSync(ctl, 'hold'); fs.writeFileSync(ctl + '.headfrom', '37000,100000'); fs.writeFileSync(ytlog, ''); setMode('ok');
+            d.posFedAt = 0;
+            const logs0 = logs.length;
+            c.clear();
+            c.send({ cmd: 'play', id: 'HEADFROM001', rect: '1280x720', at: 40000 });
+            await c.waitFor((x) => x.ev === 'state' && x.state === 'playing', 4000);
+            assert.strictEqual(argAfter(fetchLog().argv, '--start-ms'), '40000');
+            assert.deepStrictEqual(d.head, { ms: 100000, from: 37000 });
+            assert.ok(logs.slice(logs0).some((m) => m === 'audio: audio.head.m4a (1 B, from 37000 ms) to the player'), 'the head said with its start');
+            subs.playerState('PLAYER_STATE_PLAY');
+            tickAt(0);                                  // the first tick takes the play to its resume point, on the head
+            await waitUntil(() => called('setTime').some((x) => x.a.newTimeElapsed === 40000));
+            assert.ok(!d.headWait, 'inside the head: no wait');
+            tickAt(40000);
+            await sleep(50);
+            c.send({ cmd: 'seek', ms: 20000 });          // before its real audio (silence there): wait for audio.m4a
+            await waitUntil(() => d.headWait);
+            assert.ok(!called('setTime').some((x) => x.a.newTimeElapsed === 20000), 'no setTime into the silence');
+            fs.writeFileSync(ctl, 'full');
+            await waitUntil(() => d.head === null && !d.switching && !d.headWait, 4000);
+            await wp8Stop();
+            // a head from past the start (never so from ytfetch.py) is not used: the play waits for audio.m4a
+            fs.writeFileSync(ctl, 'hold'); fs.writeFileSync(ctl + '.headfrom', '45000,100000');
+            const logs1 = logs.length;
+            c.clear();
+            c.send({ cmd: 'play', id: 'HEADFROM002', rect: '1280x720', at: 40000 });
+            await waitUntil(() => logs.slice(logs1).some((m) => / a head from 45000 ms for a start at 40000: not used$/.test(m)));
+            await sleep(300);
+            assert.notStrictEqual(d.state, 'playing', 'no start on it');
+            fs.writeFileSync(ctl, 'full');
+            await c.waitFor((x) => x.ev === 'state' && x.state === 'playing', 4000);
+            assert.strictEqual(d.head, null);
+            await wp8Stop();
+        } finally {
+            d.opts.resume = was;
+            try { fs.unlinkSync(ctl + '.headfrom'); } catch (e) { /* gone */ }
+            fs.writeFileSync(ctl, '');
+        }
+    });
+
     await t('WP8: a far seek before audio.m4a: not fed to the fetcher (it would fetch toward it beside the audio), restreamed there once audio.m4a is in', async () => {
         fs.writeFileSync(ctl, 'hold'); fs.writeFileSync(ytlog, ''); setMode('ok');
         d.posFedAt = 0;
@@ -2946,8 +2991,8 @@ async function main() {
     });
 
     await t('hello: service version and caps; lang / region kept for the connection; a bad one dropped, never refused', async () => {
-        const FROZEN = ['health', 'related', 'hist', 'ytdlp', 'remote', 'proxy', 'stream', 'download', 'loop', 'comments', 'summary', 'ask', 'qrlog'];
-        assert.deepStrictEqual(CAPS, ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'qrlog'], 'what of the protocol answers for real (WP1: related, hist; WP4: health; WP9: remote; WP6: ytdlp; 0.5.0: download; 0.5.3: proxy, store or off; 0.5.8: loop; 0.5.9: comments, summary, ask; MyTube 0.1.5: qrlog)');
+        const FROZEN = ['health', 'related', 'hist', 'ytdlp', 'remote', 'proxy', 'stream', 'download', 'loop', 'comments', 'summary', 'ask', 'qrlog', 'warm'];
+        assert.deepStrictEqual(CAPS, ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'qrlog', 'warm'], 'what of the protocol answers for real (WP1: related, hist; WP4: health; WP9: remote; WP6: ytdlp; 0.5.0: download; 0.5.3: proxy, store or off; 0.5.8: loop; 0.5.9: comments, summary, ask; MyTube 0.1.5: qrlog; service 0.1.17: warm)');
         assert.ok(CAPS.every((x) => FROZEN.indexOf(x) >= 0), 'caps only from the frozen names');
         c.clear();
         c.send({ cmd: 'hello', app: '0.4.0', lang: 'ru', region: 'RU' });
@@ -3123,6 +3168,15 @@ async function main() {
             await d.account.histKept.p;
             assert.deepStrictEqual(ytCalls('/browse').map((x) => x.body.browseId), ['FEhistory'], 'asked ahead once');
             assert.deepStrictEqual(await start(20000, undefined, false, true), [40000, []], 'the play after the prefetch: not asked');
+            // 0.1.17 warm (the app shows a list): the same ask ahead, once while it is kept, answering nothing
+            d.account.histKept = null; yt.calls.length = 0; c.clear();
+            c.send({ cmd: 'warm' });
+            c.send({ cmd: 'warm' });
+            await waitUntil(() => d.account.histKept && ytCalls('/browse').length === 1);
+            await d.account.histKept.p;
+            await sleep(50);
+            assert.deepStrictEqual(c.evs, [], 'nothing answered');
+            assert.deepStrictEqual(await start(20000, undefined, false, true), [40000, []], 'the play after warm: not asked');
             // a failed ask ahead is not asked again by the next tiles for 15 s, but a play asks again
             d.account.histKept = null; yt.calls.length = 0;
             yt.browse = () => ({ status: 503, headers: {}, body: '' });
@@ -3140,6 +3194,10 @@ async function main() {
             yt.slow = null;
             signOut();
             assert.deepStrictEqual(await start(20000), [20000, []], 'signed out: nothing asked');
+            yt.calls.length = 0; d.account.histKept = null;
+            c.send({ cmd: 'warm' });
+            await sleep(100);
+            assert.deepStrictEqual(ytCalls('/browse'), [], 'warm signed out: nothing asked');
         } finally { d.opts.resume = was; yt.slow = null; signOut(); delete d.positions()[id]; }
     });
 
@@ -3170,6 +3228,37 @@ async function main() {
         } finally {
             d.opts.resume = was; d.opts.spare = false; d.keepWarm(); yt.slow = null; signOut(); delete d.positions()[id];
             rmrf(path.join(cache, id));   // (Node 8: no rmSync)
+        }
+    });
+
+    // 0.1.17: the play's fetch starts at its lookup's info line, not at the lookup process's exit; the start's log says how
+    await t('speed: the fetch starts at the lookup\'s info line (its process still exiting); lookup_done, fetch_start and the spare logged', async () => {
+        const id = 'LOOKUPDONE1';
+        fs.writeFileSync(ctl, ''); setMode('ok'); fs.writeFileSync(ctl + '.linger', '1500');
+        d.opts.spare = true;
+        try {
+            c.send({ cmd: 'status' });
+            await waitUntil(() => d.spare && d.spare.warm, 3000);
+            const logs0 = logs.length;
+            c.clear();
+            c.send({ cmd: 'play', id: id, rect: '1280x720' });
+            await waitUntil(() => d.extracting && d.extracting.id === id, 1000);
+            const x = d.extracting, ext = x.child.pid;
+            await waitUntil(() => { try { return fetchLog().argv.indexOf(id) >= 0; } catch (e) { return false; } }, 3000);
+            assert.ok(alive(ext) && d.extracting === x, 'the fetch started while the lookup process still ran');
+            const mine = logs.slice(logs0);
+            assert.ok(mine.some((m) => /^startup lookup_done=\d+ ms$/.test(m)), mine.join(' | '));
+            assert.ok(mine.some((m) => /^startup fetch on (a ready spare|a spare still loading|no spare)$/.test(m)), mine.join(' | '));
+            assert.ok(mine.some((m) => /^startup fetch_start=\d+ ms$/.test(m)), mine.join(' | '));
+            assert.ok(mine.findIndex((m) => /^startup lookup_done=/.test(m)) < mine.findIndex((m) => /^startup fetch_start=/.test(m)));
+            await c.waitFor((e) => e.ev === 'state' && e.state === 'playing' && e.id === id, 6000);
+            await waitUntil(() => d.extracting === null, 4000);   // its exit clears it, as before
+            c.send({ cmd: 'stop' });
+            await c.waitFor((e) => e.ev === 'state' && e.state === 'idle');
+        } finally {
+            try { fs.unlinkSync(ctl + '.linger'); } catch (e) { /* gone */ }
+            d.opts.spare = false; d.keepWarm();
+            rmrf(path.join(cache, id));
         }
     });
 

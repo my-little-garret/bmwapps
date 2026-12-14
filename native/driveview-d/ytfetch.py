@@ -13,6 +13,8 @@
 fetch writes <dir>/meta.json, audio.m4a, video.h264 (+ .part while running) and index.bin, and prints
 one JSON event per line on stdout: meta, audio, audio_head, audio_ready, video, done | error (then exit 1).
 audio_head {ms, bytes}: <dir>/audio.head.m4a is a complete MP4 of the audio's first ms, before audio.m4a.
+audio_head {ms, bytes, from} (0.1.17, --start-ms 15 s or more in): its audio is real only from `from` to ms, silent
+before (see resume_head).
 A live broadcast (meta live: true, --stream only): audio_head {ms, bytes, file}, then audio_live {ms, bytes, file[, final]}
 (<dir>/audio.live.<n>.m4a, each from 0; see fetch_live), never audio_ready.
 Video: VP9 (webm, profile 0) when there is one at the height step, else H.264; --avc1: H.264 only. A VP9 video.h264
@@ -42,6 +44,7 @@ import urllib.parse
 import urllib.request
 from fractions import Fraction
 
+PROC = {'t0': time.monotonic(), 'how': None}   # 0.1.17: how this process got yt-dlp, said once on the lookup's line
 ID_RE = re.compile(r'^[A-Za-z0-9_-]{11}$')
 HDR = struct.Struct('<4sHHHHHxxI4s8x')  # 32 bytes, record count at offset 16, codec at 20
 VP9 = b'VP9 '                            # index.bin codec (ytdec: MFX_CODEC_VP9); H.264 leaves it zero
@@ -1640,6 +1643,15 @@ def load_ytdlp(pyz, cache_dir):
     return yt_dlp
 
 
+def load_job_ytdlp(a):
+    """load_ytdlp for a fetch or an extract; one not preloaded by serve (a cold start) notes its load for the lookup line"""
+    t, cold = time.monotonic(), 'yt_dlp' not in sys.modules
+    yt_dlp = load_ytdlp(a.pyz, a.cache_dir)
+    if cold:
+        PROC['how'] = f'cold: yt-dlp loaded in {round((time.monotonic() - t) * 1000)} ms'
+    return yt_dlp
+
+
 def no_captions(yt_dlp):
     """Drop the player responses' captions before yt-dlp lists them: it builds a URL per auto-caption language x
     format (~22k urlencode calls, ~30 s of the car's CPU on a long video) and we never use subtitles."""
@@ -1697,21 +1709,42 @@ def redirect(info):
 
 
 def extract(yt_dlp, a, url, hop=True):
-    """One extraction: PLAYER_CLIENTS first, then once more with yt-dlp's default clients; one redirect followed."""
-    info = extract_once(yt_dlp, a, url)
-    to = hop and redirect(info)
-    if not to:
+    """One extraction: PLAYER_CLIENTS first, then once more with yt-dlp's default clients; one redirect followed.
+    0.1.17: each try's time on stderr, one line (the daemon's log, the QR log): where a slow start's lookup goes."""
+    t0, steps = time.monotonic(), []
+    try:
+        info = extract_once(yt_dlp, a, url, steps)
+        to = hop and redirect(info)
+        if to:
+            steps.append('redirect')
+            info = extract(yt_dlp, a, to, hop=False)
+            info['original_url'] = url   # the asked video: load_info matches the prefetch on it
         return info
-    info = extract(yt_dlp, a, to, hop=False)
-    info['original_url'] = url   # the asked video: load_info matches the prefetch on it
-    return info
+    finally:
+        if hop:
+            how, PROC['how'] = PROC['how'], None
+            print(f"lookup: {', '.join(steps) or 'none'}; {round((time.monotonic() - t0) * 1000)} ms"
+                  + (f' ({how})' if how else ''), file=sys.stderr, flush=True)
 
 
-def extract_once(yt_dlp, a, url):
+def _try(steps, name, fn):
+    """fn() timed into steps ('visionos 1234 ms', 'default clients failed 2345 ms'); its result or its exception"""
+    t = time.monotonic()
+    try:
+        r = fn()
+    except Exception:
+        steps.append(f'{name} failed {round((time.monotonic() - t) * 1000)} ms')
+        raise
+    steps.append(f'{name} {round((time.monotonic() - t) * 1000)} ms')
+    return r
+
+
+def extract_once(yt_dlp, a, url, steps=None):
+    steps = [] if steps is None else steps
     if PLAYER_CLIENTS:
         p = dict(ydl_params(a, None), extractor_args={'youtube': {'player_client': PLAYER_CLIENTS, 'skip': PLAYER_SKIP}})
         try:
-            info = yt_dlp.YoutubeDL(p).extract_info(url, download=False, process=False)
+            info = _try(steps, PLAYER_CLIENTS[0], lambda: yt_dlp.YoutubeDL(p).extract_info(url, download=False, process=False))
             if usable(info, a.avc1):
                 return info
             if info.get('live_status') in ('is_upcoming', 'post_live'):
@@ -1719,24 +1752,25 @@ def extract_once(yt_dlp, a, url):
             if is_live(info):   # a live's formats are HLS only, skipped above: asked again with them (~1.6 s)
                 p['extractor_args'] = {'youtube': {'player_client': PLAYER_CLIENTS,
                                                    'skip': [s for s in PLAYER_SKIP if s != 'hls']}}
-                info = yt_dlp.YoutubeDL(p).extract_info(url, download=False, process=False)
+                info = _try(steps, 'live', lambda: yt_dlp.YoutubeDL(p).extract_info(url, download=False, process=False))
                 if usable(info, a.avc1):
                     return info
+            steps.append('nothing playable')
         except Exception:  # noqa: BLE001 - fall back to the default clients
             pass
     if not getattr(a, 'node', None):
-        return yt_dlp.YoutubeDL(ydl_params(a, None)).extract_info(url, download=False, process=False)
+        return _try(steps, 'default clients', lambda: yt_dlp.YoutubeDL(ydl_params(a, None)).extract_info(url, download=False, process=False))
     # with --node (jap-node22 on the car): the default clients without it first (~2 s faster: no player JS to load and
     # solve), then once more with it, only when that failed or gave nothing playable
     info = None
     try:
-        info = yt_dlp.YoutubeDL(ydl_params(a, None)).extract_info(url, download=False, process=False)
+        info = _try(steps, 'default clients', lambda: yt_dlp.YoutubeDL(ydl_params(a, None)).extract_info(url, download=False, process=False))
         if usable(info, a.avc1) or info.get('live_status') in ('is_upcoming', 'post_live'):
             return info
     except Exception:  # noqa: BLE001 - the last try below says what failed
         pass
     try:
-        return yt_dlp.YoutubeDL(ydl_params(a, None, js=True)).extract_info(url, download=False, process=False)
+        return _try(steps, 'Node.js 22', lambda: yt_dlp.YoutubeDL(ydl_params(a, None, js=True)).extract_info(url, download=False, process=False))
     except Exception:  # noqa: BLE001
         if info is not None:
             return info   # what the try without the runtime found: unplayable says why
@@ -1778,7 +1812,7 @@ def extract_cmd(a):
         fail('bad id')
     info_dir(a.dir)
     install_dns(a.lease)
-    yt_dlp = load_ytdlp(a.pyz, a.cache_dir)
+    yt_dlp = load_job_ytdlp(a)
     try:
         info = extract(yt_dlp, a, 'https://www.youtube.com/watch?v=' + a.id)
     except Exception as e:  # noqa: BLE001
@@ -1789,6 +1823,94 @@ def extract_cmd(a):
     os.replace(tmp, a.dir)
     emit(ev='info', id=a.id, title=info.get('title'), duration_s=info.get('duration'))
     return 0
+
+
+# 0.1.17, a play from a point (a resume, a quality restart there): audio.head.m4a holds the audio around that point
+# (from the fragment holding RESUME_BACK_MS before it), silent frames before (the player's times stay the video's, ~0.14 MB
+# for 5 min of them), so the play starts without audio.m4a. Before, the head always began at 0 and rarely reached a
+# resume point: the car waited for the whole audio.m4a (2026-12-14: 8 s more at 5:20 of a 41-min video). Its end covers
+# 1.5x the whole file's estimated time at this fetch's rate (as the head from 0), at most RESUME_HEAD_MAX_MS: a slow link
+# then waits for audio.m4a past it, as before. Anything else (no sidx, not AAC-LC, a failure): the head from 0.
+RESUME_HEAD_FROM_MS = 15000   # a start this far in or more
+RESUME_BACK_MS = 3000
+RESUME_HEAD_MAX_MS = 90000
+RESUME_TRIES = 4              # requests for its fragments at most (each one's rate may ask for more)
+
+
+def lead_m4a(dst, ts, stsd, sil, lead, frames, durs, udta=b''):
+    """A plain MP4 of silent frames (sil, one AAC frame of silence) lasting `lead` ticks, then `frames` (their durs):
+    (bytes, end ms, from ms). The silence's frames last as long as the first real one; a remainder is one more, first."""
+    d = durs[0]
+    n, rem = divmod(lead, d)
+    sdurs = ([rem] if rem else []) + [d] * n
+    silent = len(sdurs)
+    sizes = [len(sil)] * silent + [len(x) for x in frames]
+    alld = sdurs + list(durs)
+    chunks = [c for c in ((0, silent), (0, len(frames))) if c[1]]
+    ftyp = box(b'ftyp', b'M4A ', struct.pack('>I', 0x200), b'M4A isomiso2')
+    head = len(ftyp) + len(flat_moov(ts, stsd, alld, sizes, chunks, [0] * len(chunks), udta)) + 8
+    offsets = [head] if len(chunks) == 1 else [head, head + len(sil) * silent]
+    moov = flat_moov(ts, stsd, alld, sizes, chunks, offsets, udta)
+    with open(dst, 'wb') as g:
+        g.write(ftyp + moov + struct.pack('>I4s', sum(sizes) + 8, b'mdat'))
+        g.write(sil * silent)
+        for x in frames:
+            g.write(x)
+    return os.path.getsize(dst), sum(alld) * 1000 // ts, lead * 1000 // ts
+
+
+def resume_head(f, total, start_ms, dst, udta=b'', src=None):
+    """dst as lead_m4a's for a play from start_ms: (bytes, end ms, from ms), or None where it cannot be made so"""
+    own = src is None
+    src = src or Source(f, None, timeout=10)
+    try:
+        lay = stream_layout(lambda s, e: src._once(s, min(e, total)))
+        if lay is None or lay.get('webm'):
+            return None
+        tk = trak_info(lay['init'])
+        stsd, ts = tk['stsd'], tk['ts']
+        if len(stsd) < 42 or stsd[20:24] != b'mp4a':
+            return None
+        sil = SILENT_AAC.get(struct.unpack_from('>H', stsd, 40)[0])   # mp4a's channel count (entry at 16, +24)
+        if sil is None:
+            return None
+        frags = lay['frags']
+        k = max((i for i, (_, ms) in enumerate(frags) if ms <= max(0, start_ms - RESUME_BACK_MS)), default=0)
+        at0, buf, j, need, t0 = frags[k][0], bytearray(), k, HEAD_MIN_MS, time.monotonic()
+        for _ in range(RESUME_TRIES):
+            j2 = j
+            while j2 < len(frags) and frags[j2][1] < start_ms + need:
+                j2 += 1
+            if j2 == j:
+                break
+            buf += src._once(at0 + len(buf), frags[j2][0] if j2 < len(frags) else lay['end'])
+            j = j2
+            rate = len(buf) / max(time.monotonic() - t0, 0.05)
+            more = min(RESUME_HEAD_MAX_MS, max(HEAD_MIN_MS, 1500 * total / rate))
+            if more <= need or j >= len(frags):
+                break
+            need = more
+        frames, durs, first, p, nd = [], [], None, 0, None
+        while p + 8 <= len(buf):
+            size, t = struct.unpack_from('>I4s', buf, p)
+            if size < 8 or p + size > len(buf):
+                break
+            if t == b'moof':
+                samples, nd = parse_moof(bytes(buf[p:p + size]), -(1 << 40), tk['trex'])
+                for i, (off, sz, dts, _, _) in enumerate(samples):
+                    if dts < 0 or p + off + sz > len(buf):
+                        return None   # no tfdt (no time of its own) or a sample past what came
+                    first = dts if first is None else first
+                    frames.append(bytes(buf[p + off:p + off + sz]))
+                    durs.append((samples[i + 1][2] if i + 1 < len(samples) else nd) - dts)
+            p += size
+        if not frames or first is None or first < lay['base'] or durs[0] <= 0:
+            return None
+        r = lead_m4a(dst, ts, stsd, sil, first - lay['base'], frames, durs, udta)
+        return r if r[2] <= start_ms < r[1] else None
+    finally:
+        if own:
+            src.close()
 
 
 def audio_ranged(a, ya, info, meta, udta=lambda: b'', hold=None):
@@ -1855,6 +1977,22 @@ def audio_ranged(a, ya, info, meta, udta=lambda: b'', hold=None):
         with hl:
             try_head(prefix, prefix, early=True)
 
+    start = getattr(a, 'start_ms', 0) or 0
+    if start >= RESUME_HEAD_FROM_MS and dur_ms and start < dur_ms - 1000 and str(f.get('acodec') or '').startswith('mp4a.40.2'):
+        try:
+            r = resume_head(f, total, start, head_part, udta())
+        except Exception as e:  # noqa: BLE001 - the head from 0, as before
+            print(f'resume head: {e}', file=sys.stderr, flush=True)
+            r = None
+        if r:
+            os.replace(head_part, head)
+            st['head'] = r[1]
+            gate.set()
+            print(f'audio head {r[2]}-{r[1]} ms for a start at {start} ({r[0]} B, {round((time.monotonic() - t0) * 1000)} ms)',
+                  file=sys.stderr, flush=True)
+            emit(ev='audio_head', ms=r[1], bytes=r[0], **{'from': r[2]})
+        else:
+            print(f'resume head: none for a start at {start}: the head from 0', file=sys.stderr, flush=True)
     ctx = tls_ctx()
     try:
         ranged_get(f['url'], f.get('http_headers') or {}, src, total, on_chunk, conns=AUDIO_CONNS, first=AUDIO_FIRST,
@@ -2871,7 +3009,7 @@ def fetch(a):
         fail('bad id')
     os.umask(0o022)
     install_dns(a.lease)
-    yt_dlp = load_ytdlp(a.pyz, a.cache_dir)
+    yt_dlp = load_job_ytdlp(a)
     url = 'https://www.youtube.com/watch?v=' + a.id
     tick_a, done_a = Throttle(), {}
 
@@ -2886,6 +3024,9 @@ def fetch(a):
     yv = yt_dlp.YoutubeDL(dict(ydl_params(a, video_fmt(a.height, not a.avc1)), outtmpl={'default': '-'}))
     info = load_info(a.info, a.id, a.avc1)
     looked_up = info is None
+    if not looked_up and PROC['how']:   # 0.1.17: the start's "meta" waits for this process too (a spare still loading)
+        print(f"fetch: the prefetch's lookup; {PROC['how']}", file=sys.stderr, flush=True)
+        PROC['how'] = None
     try:
         info = info or extract(yt_dlp, a, url)
     except Exception as e:  # noqa: BLE001 - any yt-dlp failure is reported to the daemon
@@ -3468,10 +3609,13 @@ def main(argv=None):
         install_dns(a.lease)
         load_ytdlp(a.pyz, a.cache_dir).YoutubeDL(ydl_params(a, None))  # the first YoutubeDL() costs ~0.35 s more on the car
         emit(ev='warm')
+        tw = time.monotonic()
         try:
             job = json.loads(sys.stdin.readline())
         except ValueError:
             return 0  # the daemon closed us unused
+        # (idle ~0: the job was there before yt-dlp was: the play waited for the spare's load, its "ready" at most)
+        PROC['how'] = f'spare: ready {round((tw - PROC["t0"]) * 1000)} ms after its start, then idle {round((time.monotonic() - tw) * 1000)} ms'
         if not isinstance(job, list) or not job or job[0] not in ('fetch', 'extract'):
             fail('bad job')
         return main([str(x) for x in job])
