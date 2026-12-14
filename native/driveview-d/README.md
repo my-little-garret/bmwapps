@@ -38,9 +38,17 @@ Every internet request runs as the daemon's fetch uid (below, "Internet: the fet
 - Audio (0.2.1): `playFile` needs a complete file, so the fetcher downloads the audio format yt-dlp picked
   itself, 4 parallel `Range` requests (1 MB, then 2 MB chunks, handed out in file order; googlevideo
   paces each connection), into `audio.src.m4a`; yt-dlp's own download is the fallback (no `filesize`,
-  not https, or a range failing 3 times). Once the gap-free prefix holds max(60 s, 1.5 x the rest's
-  estimated download time) of samples, it writes `audio.head.m4a`, a plain MP4 of just those, and says
-  `audio_head {ms}`. The daemon starts on `audio_head` (or `audio_ready`) + 10 s of video, playing the head.
+  not https, or a range failing 3 times). Once the gap-free prefix holds max(20 s, 1.5 x the rest's
+  estimated download time) of samples (`HEAD_MIN_MS`: 20 s since 0.1.16, 30 s before), it writes `audio.head.m4a`, a
+  plain MP4 of just those, and says `audio_head {ms}`. Until then one connection runs; streaming (0.1.16), the other
+  three also wait for the video's start (`VSTART_MS`, 4 s, at most `HOLD_S`, 4 s, past the head), so they do not take
+  the link from it. The daemon starts on `audio_head` (or `audio_ready`) + `startVideoMs` of video (4 s since 0.1.16,
+  6 s before), playing the head.
+- Startup (0.1.16): a prefetch (the controller resting on a tile, `prefetch`) also reads the account's History
+  (`Account.histPlaces`, kept 90 s, a failure 15 s for prefetches only), so the play after it does not wait for that
+  request (up to 2.5 s) before its fetch starts; a tile with YouTube's own place (`at`) asks nothing. ytdec starts
+  while the audio connects (`connect` + `playFile`): it shows the first frame and holds it until the first clock
+  line, so its GPU session is up when the sound starts; it ends with a failed start (`failPlayback`, `stop`).
 - Track info: BMW's MediaPlayer takes only a path (`playFile`, `setTime`: no title or artist), so the car shows
   what the file says. Both files carry iTunes tags in `moov/udta/meta/ilst`: the title (`©nam`), the channel
   (`©ART`) and the video's `mqdefault.jpg` thumbnail (`covr`), fetched alongside the audio (playback never
@@ -59,7 +67,8 @@ Every internet request runs as the daemon's fetch uid (below, "Internet: the fet
 - Buffering: if playback catches up with the download, the `state` event says `buffering: true`
   until enough data is there again.
 - Search: InnerTube (`/youtubei/v1/search`) from the daemon, through the same fetch helper.
-- Thumbnails: `thumb.js` in the car's own Node 8 (`/usr/bin/node`, as the daemon; no jap-node22 since MyTube 0.1.4) fetches `i.ytimg.com/vi/<id>/mqdefault.jpg` (8 s, no
+- Thumbnails: `thumb.js` on Node.js 22 (`/var/opt/jap-node22/current/bin/node`) when the car has it (0.1.16; never
+  required, below "Node.js 22"), else in the car's own Node 8 (`/usr/bin/node`, as the daemon), fetches `i.ytimg.com/vi/<id>/mqdefault.jpg` (8 s, no
   redirects, ≤ 2 MB, any status but 200 fails: private videos get a 404 placeholder), decodes it
   with the vendored jpeg-js decoder (baseline and progressive; the car has no image library),
   resamples to 320x180 if needed and writes 230400 bytes RGBA on stdout. DNS: the uplink lease's
@@ -103,7 +112,11 @@ about 1.1 GB an hour of 720p before). By [@7amoody1985](https://github.com/7amoo
   the backoff the next ones, and the fetch fails after 3 lookups with no byte in between. Meanwhile `buffering` is true
   whenever playback is past what is fetched, with or without a fetcher running.
 - The start: the first range covers 10 s past the start point (from the index, not a blind 2 MiB), and the fetcher says
-  its progress before each request and each wait, so the play starts once 6 s are in.
+  its progress before each request and each wait, so the play starts once 4 s are in. A WebM's first range is asked in
+  two (0.1.16, `LEAD_MS`): about 6 s of it first (by the range's bytes per ms), then the rest, since its frames are
+  demuxed as they come and a first fragment is often 10-13 s; an MP4 fragment is used only whole, so one request.
+  Throttled NAS runs (2026-12-14, 2 videos x 3, the lookup's file already there, readiness after it): 8 Mbps/80 ms
+  1.86 -> 1.79 s and 2.92 -> 2.26 s; 4 Mbps/150 ms 3.38 -> 2.98 s and 5.65 -> 4.93 s.
 - Restream (`--start-ms N --video-only --info <dir>/stream-info.json`, the first fetch's lookup): the video again from
   the fragment holding N, in a fresh `video.h264`/`index.bin` (RAM or flash, planned again), ytdec again once its index
   starts, while the sound plays on from the whole `audio.m4a`. For: a seek before what the window surely holds or more
@@ -213,8 +226,8 @@ App → daemon (every `case` of `onLine` in `ytd.js`, no more, no fewer: `test_y
 | `{"cmd":"status"}` | → `state` (and `time` when known) |
 | `{"cmd":"search","q":".."}` | → `results` (InnerTube), or `error` `empty search` / `search offline` |
 | `{"cmd":"thumb","id":".."}` | → `thumb` (cache `thumb.rgba` first, else `thumb.js` on the car; nothing if neither works, or if the length is neither 57600 nor 230400) |
-| `{"cmd":"prefetch","id":".."}` | the stream lookup (`ytfetch.py extract`) ahead of a likely play, while the controller rests on a tile; nothing is answered. Skipped when cached, being prepared or looked up in the last 25 min; one at a time (the last one asked waits) |
-| `{"cmd":"play","id":"..","rect":"WxH","fill":bool,"at":ms,"quality":q,"skip":[cat],"noUpscale":bool,"next":[{"id","title","channel"}],"live":bool}` | `live` (0.1.15): the tile says it is a live broadcast: no resume point is looked up (below, "Live broadcasts"). Cached and ready: plays; else fetches with `ytfetch.py` (`preparing` + pct, `retry` between tries), plays once playable. `at`: YouTube's own resume point (the tile's `start_s`; none: looked up in the account's History, 2.5 s at most, when signed in); `quality`: `360`, `480`, `720`, else auto (720 on Wi-Fi or no uplink known, 480 on phone data); `skip`: the SponsorBlock categories skipped (default `sponsor`, `selfpromo`, `interaction`, `intro`). Starts at the furthest of where this car left it (`positions`, unless finished) and YouTube's point (0.5.4). `noUpscale` true (app 0.6.6, service 0.5.6): ytdec gets `--no-upscale` (the picture at most at the video's own size, no bars; the app draws it where the bars put it), kept over quality restarts. `next` (hud-up-next): the app's upcoming videos (the rest of its row, shelf or playlist), at most 5 kept, video ids only, kept over quality restarts; just before each `playFile` the service gives the player `createPlaylist` (this video, then those) and once `setCombiListMode` `COMPLETE_PLAYLIST`, so the instrument cluster and the head-up display list them. A player that lacks or refuses it: logged once (`cluster list: off`), not asked again until the service restarts, playback unchanged. An older service ignores `next`. The head-up display's top line ("Online source") is the car's label for this player slot: `setDeviceInfoName` was answered OK but left `deviceInfo`'s name empty (type `INT_MASS_STORAGE`, set by the player), so the service does not send it |
+| `{"cmd":"prefetch","id":".."}` | the stream lookup (`ytfetch.py extract`) ahead of a likely play, while the controller rests on a tile; nothing is answered. Skipped when cached, being prepared or looked up in the last 25 min; one at a time (the last one asked waits). Signed in with resume on (0.1.16): also the account's History, once per 90 s, which the play's resume lookup then reads |
+| `{"cmd":"play","id":"..","rect":"WxH","fill":bool,"at":ms,"quality":q,"skip":[cat],"noUpscale":bool,"next":[{"id","title","channel"}],"live":bool}` | `live` (0.1.15): the tile says it is a live broadcast: no resume point is looked up (below, "Live broadcasts"). Cached and ready: plays; else fetches with `ytfetch.py` (`preparing` + pct, `retry` between tries), plays once playable. `at`: YouTube's own resume point (the tile's `start_s`; none: looked up in the account's History, 2.5 s at most, when signed in; kept 90 s and read ahead by `prefetch` since 0.1.16); `quality`: `360`, `480`, `720`, else auto (720 on Wi-Fi or no uplink known, 480 on phone data); `skip`: the SponsorBlock categories skipped (default `sponsor`, `selfpromo`, `interaction`, `intro`). Starts at the furthest of where this car left it (`positions`, unless finished) and YouTube's point (0.5.4). `noUpscale` true (app 0.6.6, service 0.5.6): ytdec gets `--no-upscale` (the picture at most at the video's own size, no bars; the app draws it where the bars put it), kept over quality restarts. `next` (hud-up-next): the app's upcoming videos (the rest of its row, shelf or playlist), at most 5 kept, video ids only, kept over quality restarts; just before each `playFile` the service gives the player `createPlaylist` (this video, then those) and once `setCombiListMode` `COMPLETE_PLAYLIST`, so the instrument cluster and the head-up display list them. A player that lacks or refuses it: logged once (`cluster list: off`), not asked again until the service restarts, playback unchanged. An older service ignores `next`. The head-up display's top line ("Online source") is the car's label for this player slot: `setDeviceInfoName` was answered OK but left `deviceInfo`'s name empty (type `INT_MASS_STORAGE`, set by the player), so the service does not send it |
 | `{"cmd":"pause"}` / `{"cmd":"resume"}` | `sendButtonEvent PAUSE/PLAY` + ytdec `pause`/`resume` |
 | `{"cmd":"seek","ms":N}` | absolute; `setTime` + ytdec `seek N`. Ignored while a live broadcast plays (0.1.15) |
 | `{"cmd":"video","on":bool}` | ytdec `video 1/0` (audio unaffected) |
@@ -233,7 +246,7 @@ App → daemon (every `case` of `onLine` in `ytd.js`, no more, no fewer: `test_y
 | `{"cmd":"playlist","id":".."}` | → `playlist` (its videos, or error as `feed`, or `bad playlist`) |
 | `{"cmd":"qr_log","app":"0.1.6","log":["<app log line>"]}` | cap `qrlog` (MyTube service 0.1.5): the same log as `send_logs` (the ring, ytdec.log's tail, the SOME/IP notes, the health check) with the app's own lines, one timeline (`hh:mm:ss a|s|v msg` under `-- <date>` lines, at most 64 kB, the newest kept, the notes and health last), redacted as a report → `qr_log`. Nothing leaves the car: the app draws it as QR codes (Settings → QR log). A second one while one runs is ignored |
 | `{"cmd":"send_logs","app":"0.4.0"}` | the recent log and the health check's lines, redacted, to the log relay (below, "Log reports") → `logs_sent` or `logs_error`; a second one while one is on its way is ignored |
-| `{"cmd":"health"}` | 0.4.0, cap `health`: → one `{"ev":"health","key","ok","text"}` per check as each one ends, then `{"ev":"health","done":true}`, all within about 8 s. The 11 keys (`node22` dropped in 0.1.3: no jap-node22): `service`, `node`, `python`, `ytdlp`, `uid`, `lease`, `dns`, `tls`, `free`, `audio`, `socket` (`ytdlp`, `dns` and `tls` from `ytfetch.py check --json`, run as the fetch uid). Every key is answered; a check that could not run says `not checked: <why>`. `text` is one short line with no address (IP, MAC), video id or title |
+| `{"cmd":"health"}` | 0.4.0, cap `health`: → one `{"ev":"health","key","ok","text"}` per check as each one ends, then `{"ev":"health","done":true}`, all within about 8 s. The 11 keys (`node22` dropped in 0.1.3: no jap-node22 required; 0.1.16: `node` adds `, Node.js 22 the thumbnails` when they run on it): `service`, `node`, `python`, `ytdlp`, `uid`, `lease`, `dns`, `tls`, `free`, `audio`, `socket` (`ytdlp`, `dns` and `tls` from `ytfetch.py check --json`, run as the fetch uid). Every key is answered; a check that could not run says `not checked: <why>`. `text` is one short line with no address (IP, MAC), video id or title |
 | `{"cmd":"related","id":".."}` | 0.4.0, cap `related`: → `{"ev":"related","id","items":[item]}` (the TVHTML5 watch-next tiles, the video itself left out, ≤ 100; kept 10 min per video and language) or `{"ev":"related","id","error"}` (`bad id`, `related offline`) |
 | `{"cmd":"comments","id":"..","sort":s}` | 0.5.9, cap `comments`: → `{"ev":"comments","id","sort","items":[{"a":author,"t":text,"l":likes,"r":replies,"w":when,"i":its id,"p":its author's picture URL}],"count"}` (`sort`: `top` (the default) or `new`, the sort menu's second item; `count`: the watch page's comment count as it shows it, "2,4 k", or ""; the watch page's comments as the WEB client reads them, anonymous, in hello's language; ≤ 40, ≤ 600 characters each; `p` only on YouTube's image hosts, else ""; kept 10 min per sort, with each thread's replies continuation) or `{"ev":"comments","id","sort","error"}` (`bad id`, `comments offline`). Only the count is logged |
 | `{"cmd":"replies","id":"..","c":"..","sort":s}` | 0.5.9, cap `comments`: comment `c`'s (an `i`) first replies, from the continuation the kept comments of that sort hold (the comments asked again when they are gone) → `{"ev":"replies","id","c","items":[item]}` (the comments' item shape, ≤ 20; kept with them) or `{"ev":"replies","id","c","error"}` (`none`: it has no replies continuation, `offline`, `bad id`). Only the count is logged |
@@ -583,9 +596,28 @@ then packs with the MGU Store's `deploy/hu artifact` (`MGU_STORE`; `SOURCE_DATE_
 checks its sha512 and keeps only `lib/decoder.js` and `LICENSE`.
 
 Requires (catalog `requires`, installed first): mgu-deploy 0.7.0, mgu-python 1.0.2,
-mgu-render 0.6.11 (the video layer). No jap-node22 since 0.1.3 (MyTube 0.1.4): the daemon and `thumb.js` run on the
-car's own Node 8, and yt-dlp runs with no JS runtime (`ytfetch.py` `NODE`: the visionos client needs no JS solve, and
-without a runtime its default clients still give full-speed https formats; `--node P` hands it one).
+mgu-render 0.6.11 (the video layer). jap-node22 is not required since 0.1.3 (MyTube 0.1.4); 0.1.16 uses it when it is
+there (below).
+
+### Node.js 22 (jap-node22): used when there, never required (0.1.16)
+
+- **The daemon stays on the car's Node 8.** It loads `/usr/lib/someip.node` (the BMW MediaPlayer's SOME/IP), a native
+  module built for that Node's ABI: Node 22 cannot load it. The app runs inside BMW's MainApp (its Node 8) too.
+- **`thumb.js` on Node 22** when `/var/opt/jap-node22/current/bin/node` is a regular file others may run (`node22()`,
+  looked at for each thumb: the Store may add or remove it while the service runs), else on Node 8 (`thumbArgv()`). NAS,
+  2026-12-14, 6 thumbs x 3: 420 -> 315 ms a thumb (fetch + decode), 11 % less CPU, ~25 MB more peak memory a helper (at
+  most 3 at once). One that does not start (spawn error, or an exit before `thumb.js` printed anything; its own failures
+  start with `thumb:`) is not used again until the service restarts; that thumb is made again on Node 8 (logged once).
+- **The fetcher's last lookup**: every fetcher job gets `--node <it>` (`spawnJob`). `ytfetch.py` `extract_once` still asks
+  visionos first and yt-dlp's default clients without a runtime next (the same formats as with Node 22 on 4 videos,
+  2026-12-14, and ~2 s faster: no player JS); only when those gave nothing playable or failed, the default clients once
+  more with Node 22 solving YouTube's JS challenges. So a YouTube change that needs the JS solve keeps working where Node
+  22 is installed.
+- **Why not `requires`**: the Store has no optional requirement, and a requirement no source lists fails the install:
+  MyTube 0.1.3's `needs jap-node22 22.23.4 or newer, which no source has` (the Store meets a requirement only by an
+  installed `/var/opt/<id>/current/component.json` of that version or newer, else by a row of one of the car's sources;
+  this repo tree cannot list it: its 137 MB binary is over GitHub's 100 MB file limit, and only a catalog may point at
+  another project's artifact). The health check's `node` line says when the thumbnails use it.
 
 Overrides (tests): `MGU_YT_SOMEIP`, `MGU_YT_SRCGEN`, `MGU_YT_YTDEC`, `MGU_YT_CACHE`,
 `MGU_YT_LOGDIR`, `MGU_YT_SOCK`, `MGU_YT_STATE`, `MGU_YT_ACCOUNT`, `MGU_YT_REPORT_URL`, or the `Daemon` constructor options.

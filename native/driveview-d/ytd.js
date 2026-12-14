@@ -27,10 +27,10 @@ const MEDIA_FILES = ['audio.m4a', 'index.bin', 'video.h264'];
 const VIDEO_DIR_MODE = 0o711;
 // thumb.rgba length -> [w, h]: 160x90 in caches from older proxies, 320x180 since 0.1.6
 const THUMB_SIZES = { 57600: [160, 90], 230400: [320, 180] };
-const VERSION = '0.1.15';   // component.json's (test_ytd.js checks): sent with a log report
+const VERSION = '0.1.16';   // component.json's (test_ytd.js checks): sent with a log report
 // the day this build was released (UTC), bumped with VERSION at each release (tools/release.py refuses one in the
 // future). A head unit clock before it is provably wrong: only then does TLS skip the certificate dates (certTime)
-const BUILT = '2026-12-08';
+const BUILT = '2026-12-14';
 // what `hello` says this build answers for real. The frozen names: health, related, hist (feed hist|liked), ytdlp,
 // remote, proxy, stream, download (library, download, remove, auto_download). A package adds its name here (through the integrator) once its command works
 const CAPS = ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'qrlog'];
@@ -86,8 +86,12 @@ function defaults() {
         mainapps: MAINAPPS,
         fetchCmd: [process.execPath, '--max-http-header-size=65536', __filename, '--fetch'],
         fetcher: ['/var/opt/mgu-python/current/bin/python3', '-I', path.join(here, 'ytfetch.py')],
-        thumbCmd: [process.execPath, path.join(here, 'thumb.js')],   // the car's own Node 8 (/usr/bin/node): no jap-node22
-        startVideoMs: 6000,  // video fetched ahead before playback starts (later the buffering pause covers a slow link)
+        // 0.1.16: Node.js 22 (jap-node22), used when the car has it and never required (the Store has no optional
+        // requirement, and its 137 MB binary cannot sit in this repo tree): thumb.js on it (~25 % faster a thumb), and
+        // the fetcher's last lookup (--node). The daemon stays on the car's Node 8: /usr/lib/someip.node is built for it.
+        node22: env.MGU_YT_NODE22 || '/var/opt/jap-node22/current/bin/node',
+        thumbCmd: null,      // null: thumb.js on node22 when there, else on the car's own Node 8 (thumbArgv); tests set one
+        startVideoMs: 4000,  // video fetched ahead before playback starts (later the buffering pause covers a slow link; 6000 to 0.1.15)
         fetchRetryMs: [3000, 8000], // a fetch failing before playback (the network): tried again after these waits
         h264Only: env.MGU_YT_H264 === '1', // internal escape hatch: never VP9 (ytfetch.py --avc1)
         spare: true,         // keep a ytfetch.py serve (yt-dlp loaded) waiting while the app is in use
@@ -950,9 +954,28 @@ Account.prototype.feed = function (which) {
 };
 // where the account left video `id` (ms, from its History's first page), or 0: what another device watched to
 Account.prototype.resumeAt = async function (id) {
-    const r = await this.browse(FEEDS.hist, await this.token(false));
-    const it = r.status === 200 && r.j ? feedItems(r.j).filter((x) => x.id === id)[0] : null;
-    return it && it.start_s > 0 ? it.start_s * 1000 : 0;
+    const m = await this.histPlaces();
+    return m[id] || 0;
+};
+// 0.1.16: the History's first page as {id: ms} (each video's first entry, 0 for one without a place), read once per
+// HIST_KEEP_MS and shared: a prefetch (the controller resting on a tile) reads it ahead, so the play after it does not
+// wait for this request (up to 2.5 s on a phone's hotspot) before its fetch starts. sign_out drops it (gen). A failure
+// is kept HIST_FAIL_MS for prefetches only (ahead: offline, every tile would ask again); a play always asks again.
+const HIST_KEEP_MS = 90000, HIST_FAIL_MS = 15000;
+Account.prototype.histPlaces = function (ahead) {
+    const k = this.histKept, age = k ? Date.now() - k.at : Infinity;
+    if (k && k.gen === this.gen && (k.failed ? ahead && age < HIST_FAIL_MS : age < HIST_KEEP_MS)) return k.p;
+    const kept = { at: Date.now(), gen: this.gen, p: null, failed: false };
+    kept.p = (async () => {
+        const r = await this.browse(FEEDS.hist, await this.token(false));
+        const m = {};
+        if (r.status === 200 && r.j) feedItems(r.j).forEach((x) => { if (!Object.prototype.hasOwnProperty.call(m, x.id)) m[x.id] = x.start_s > 0 ? x.start_s * 1000 : 0; });
+        else throw new Error('history ' + r.status);
+        return m;
+    })();
+    this.histKept = kept;
+    kept.p.catch(() => { kept.failed = true; kept.at = Date.now(); });
+    return kept.p;
 };
 Account.prototype.loadFeed = async function (which) {
     const g = this.gen;
@@ -1627,6 +1650,22 @@ Daemon.prototype.feedPos = function (ms, now) {
     c.fedMax = Math.max(c.fedMax || 0, ms);
     try { f.stdin.write('pos ' + ms + '\n'); } catch (e) { /* it ended */ }
 };
+// node22's path while it is there and runs for the fetch uid (a regular file, executable by others), else null. Looked
+// at for each use: the Store may install or remove jap-node22 while the service runs. node22Bad: it failed to start once
+Daemon.prototype.node22 = function () {
+    const p = this.opts.node22;
+    if (!p || this.node22Bad) return null;
+    let st;
+    try { st = fs.statSync(p); } catch (e) { return null; }
+    return st.isFile() && (st.mode & 0o001) ? p : null;
+};
+// the fetcher's --node (ytfetch.py: yt-dlp's default clients once more with a JS runtime, its last try), or none
+Daemon.prototype.nodeArgs = function () { const n = this.node22(); return n ? ['--node', n] : []; };
+// thumb.js's command: the option (tests), else node22 when there, else the car's own Node 8 (process.execPath)
+Daemon.prototype.thumbArgv = function () {
+    if (this.opts.thumbCmd) return this.opts.thumbCmd;
+    return [this.node22() || process.execPath, path.join(__dirname, 'thumb.js')];
+};
 Daemon.prototype.spawnFetchUid = function (cmd, args, stdin) {
     const ids = this.opts.noSetuid ? {} : { uid: this.uid(), gid: this.uid() };
     return cp.spawn(cmd[0], cmd.slice(1).concat(args), Object.assign(ids, { cwd: '/', env: this.proxyEnv(), stdio: [stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'] }));
@@ -1763,6 +1802,7 @@ Daemon.prototype.skipSegments = function () {
 // (~2.5 s) runs while the controller rests on a tile (prefetch), so a play skips both
 Daemon.prototype.spawnJob = function (job) {
     if (this.certTime()) job = [job[0], '--no-cert-time'].concat(job.slice(1));
+    job = [job[0]].concat(this.nodeArgs(), job.slice(1));   // 0.1.16: Node.js 22 for the lookup's last try, when there
     this.proxySetting();   // a Store proxy change since the spare started drops it
     const s = this.spare;
     this.spare = null;
@@ -1875,8 +1915,15 @@ Daemon.prototype.infoFile = function (id) { return path.join(this.opts.cacheDir,
 Daemon.prototype.freshInfo = function (id) {
     try { return Date.now() - fs.statSync(this.infoFile(id)).mtime.getTime() < this.opts.infoMaxMs; } catch (e) { return false; }
 };
-Daemon.prototype.prefetch = function (id) {
-    if (!ID_RE.test(String(id)) || !this.opts.spare) return undefined;
+// noHist: play's own call (it asks the History itself, only when its tile has no place)
+Daemon.prototype.prefetch = function (id, noHist) {
+    if (!ID_RE.test(String(id))) return undefined;
+    // 0.1.16: the History's places too (Account.histPlaces, kept 90 s), which the play's resume lookup reads
+    if (!noHist && this.opts.resume && this.account.load()) {
+        const k = this.account.histKept, p = this.account.histPlaces(true);
+        if (p !== (k && k.p)) p.catch((e) => this.log('history ahead: ' + e.message));   // once per request, not per tile
+    }
+    if (!this.opts.spare) return undefined;
     if (this.extracting) { if (this.extracting.id !== id) this.nextPrefetch = id; return undefined; }
     if (isPlayable(path.join(this.opts.cacheDir, id)) || this.preparing === id || this.freshInfo(id)) return undefined;
     // info/ and its stale files: the fetcher makes and prunes them (extract), root never writes below ytdlp/
@@ -1888,7 +1935,7 @@ Daemon.prototype.prefetch = function (id) {
         this.extracting = null;
         const n = this.nextPrefetch;
         this.nextPrefetch = null;
-        if (n) this.prefetch(n);
+        if (n) this.prefetch(n, true);   // (its History was asked when it came)
     });
     child.on('error', (e) => this.log('prefetch: ' + e.message));
     child.stdout.resume();
@@ -3313,20 +3360,37 @@ Daemon.prototype.thumbData = async function (id) {
     try { mkdirp(tdir); fs.chmodSync(tdir, 0o700); fs.writeFileSync(tf, data, { mode: 0o600 }); this.pruneThumbs(tdir); } catch (e) { this.log('thumb cache: ' + e.message); }
     return data;
 };
-// thumb.js <args> as the fetch uid: exactly bytes of RGBA on stdout (a thumb: 320x180), exit 0; killed after 10 s
+// thumb.js <args> as the fetch uid: exactly bytes of RGBA on stdout (a thumb: 320x180), exit 0; killed after 10 s.
+// On node22 (thumbArgv): one that does not start (spawn error, or an exit before thumb.js said anything) is not used
+// again until the service restarts, and this thumb is made again on the car's Node 8
 Daemon.prototype.thumbFetch = function (args, bytes) {
+    const cmd = this.thumbArgv(), on22 = !this.opts.thumbCmd && cmd[0] === this.opts.node22;
+    if (on22 && !this.thumbOn22) { this.thumbOn22 = true; this.log('thumbs: on Node.js 22 (' + cmd[0] + ')'); }
+    return this.thumbRun(cmd, args, bytes).catch((e) => {
+        if (!on22 || !e.noStart) throw e;
+        this.node22Bad = true;
+        this.thumbOn22 = false;
+        this.log('thumbs: Node.js 22 did not start (' + e.message + '), the car\'s Node 8 from now on');
+        return this.thumbRun(this.thumbArgv(), args, bytes);
+    });
+};
+Daemon.prototype.thumbRun = function (cmd, args, bytes) {
     return new Promise((resolve, reject) => {
-        const child = this.spawnFetchUid(this.opts.thumbCmd, args);
+        let child;
+        try { child = this.spawnFetchUid(cmd, args); } catch (e) { return reject(Object.assign(e, { noStart: true })); }
         const out = [], err = [];
-        let size = 0;
-        const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (e) { /* gone */ } }, 10000);
+        let size = 0, late = false;
+        const timer = setTimeout(() => { late = true; try { child.kill('SIGKILL'); } catch (e) { /* gone */ } }, 10000);
         child.stdout.on('data', (c) => { size += c.length; if (size <= bytes) out.push(c); });
         child.stderr.on('data', (c) => err.push(c));
-        child.on('error', (e) => { clearTimeout(timer); reject(e); });
+        child.on('error', (e) => { clearTimeout(timer); reject(Object.assign(e, { noStart: true })); });
         child.on('close', (code, sig) => {
             clearTimeout(timer);
             if (code === 0 && size === bytes) return resolve(Buffer.concat(out));
-            return reject(new Error('thumb helper ' + (sig || 'exit ' + code) + ', ' + size + ' bytes: ' + Buffer.concat(err).toString('utf8', 0, 200).trim()));
+            const said = Buffer.concat(err).toString('utf8', 0, 200).trim();
+            // thumb.js's own failures (the network, a bad picture) start with "thumb:"; anything else is the runtime's
+            return reject(Object.assign(new Error('thumb helper ' + (sig || 'exit ' + code) + ', ' + size + ' bytes: ' + said),
+                { noStart: !late && !size && !/^thumb:/.test(said) }));
         });
     });
 };
@@ -3369,7 +3433,7 @@ Daemon.prototype.play = async function (id, rect, fill, at, quality, skip, resto
     }
     // the stream lookup (yt-dlp, the longest step before the first byte) starts now, while the last video stops and
     // History says where to resume: the fetch below waits for it and reads its info file (--info) instead of looking up
-    this.prefetch(id);
+    this.prefetch(id, true);
     // no YouTube position on the tile (Continue watching): ask the account's History, 2.5 s at most, meanwhile the stop
     const ask = !restore && !live && this.opts.resume && !(Number(at) > 10000) && this.account.load()
         ? withTimeout(this.account.resumeAt(id), 2500, 'history').catch((e) => { this.log('resume: ' + e.message); return 0; }) : null;
@@ -3470,14 +3534,17 @@ Daemon.prototype.play = async function (id, rect, fill, at, quality, skip, resto
             this.setState('paused');
             return undefined;
         }
+        // 0.1.16: the decoder starts while the audio connects (connect + playFile), so its GPU session and first picture
+        // are ready by the first clock; it holds that picture until then (player.h). One that ended meanwhile: again below
+        this.spawnYtdec(null);
         await this.startAudio(this.audioFile(), gen);
     } catch (e) {
         if (gen !== this.gen) return this.audio.release();
         return this.failPlayback(e.message);
     }
-    if (gen !== this.gen) return this.audio.release(); // stopped while connecting
+    if (gen !== this.gen) return this.audio.release(); // stopped while connecting (that stop ended the decoder too)
     this.ticking = true;
-    this.spawnYtdec(null);
+    if (!this.child) this.spawnYtdec(null);
     this.setState('playing');
     if (this.cur.live) return this.liveNext();   // a newer live file came during the connect
     if (this.head && this.fullReady) await this.switchToFull(); // audio.m4a came during the connect

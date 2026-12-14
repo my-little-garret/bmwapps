@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -406,6 +407,9 @@ class _Ranges(http.server.BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802
         data, rng = self.server.data, self.headers.get('Range')
         self.server.seen.append((rng, self.headers.get('User-Agent')))
+        self.server.at.append(time.monotonic())
+        if getattr(self.server, 'delay', 0):
+            time.sleep(self.server.delay)
         if rng and self.server.ranges:
             s, e = (int(x) for x in rng.split('=')[1].split('-'))
             body, code = data[s:e + 1], 206
@@ -433,7 +437,7 @@ class Ranged(unittest.TestCase, Pipeline):
         with open(cls.a, 'rb') as f:
             data = f.read()
         cls.srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), _Ranges)
-        cls.srv.data, cls.srv.seen, cls.srv.ranges = data, [], True
+        cls.srv.data, cls.srv.seen, cls.srv.ranges, cls.srv.at = data, [], True, []
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
         cls.url = f'http://127.0.0.1:{cls.srv.server_address[1]}/a'
 
@@ -479,6 +483,58 @@ class Ranged(unittest.TestCase, Pipeline):
         try:
             with self.assertRaises(OSError):  # an error releases the gated workers: no hang
                 ytfetch.ranged_get(self.url, {}, out, n, None, conns=4, first=50000, chunk=70000, gate=threading.Event())
+        finally:
+            self.srv.ranges = True
+
+    def test_hold_keeps_one_connection_past_the_gate_until_set_or_hold_s(self):
+        """0.1.16: after the gate (the head), the other connections wait for hold (the video's start), hold_s at most"""
+        n = len(self.srv.data)
+        out = os.path.join(self.tmp, 'held.m4a')
+        gate = threading.Event()
+        gate.set()
+        # set after the third chunk: one connection until then, the others after it (not the 30 s cap)
+        hold, seen, before = threading.Event(), [], []
+        started = len(self.srv.seen)
+
+        def on_chunk(p, d):
+            seen.append(p)
+            if len(seen) == 3:
+                before[:] = [request[0] for request in self.srv.seen[started:]]
+                hold.set()
+        t0 = time.monotonic()
+        ytfetch.ranged_get(self.url, {}, out, n, on_chunk, conns=4, first=50000, chunk=70000, gate=gate, hold=hold, hold_s=30)
+        with open(out, 'rb') as f:
+            self.assertEqual(f.read(), self.srv.data)
+        self.assertEqual(before, ['bytes=0-49999', 'bytes=50000-119999', 'bytes=120000-189999'], 'one connection until set')
+        self.assertLess(time.monotonic() - t0, 10, 'not the 30 s cap')
+        # never set, each request 0.2 s: the first connection alone for hold_s (0.7 s), then all four
+        ranges = 1 + -(-(n - 20000) // 20000)
+        self.assertGreaterEqual(ranges, 8)
+        self.srv.delay, at0 = 0.2, len(self.srv.at)
+        try:
+            t0 = time.monotonic()
+            ytfetch.ranged_get(self.url, {}, out, n, None, conns=4, first=20000, chunk=20000, gate=gate,
+                               hold=threading.Event(), hold_s=0.7)
+            took, at = time.monotonic() - t0, [x - t0 for x in self.srv.at[at0:]]
+        finally:
+            self.srv.delay = 0
+        with open(out, 'rb') as f:
+            self.assertEqual(f.read(), self.srv.data)
+        self.assertLessEqual(len([x for x in at if x < 0.65]), 4, 'one at a time before hold_s: %s' % at)
+        self.assertLess(took, ranges * 0.2 * 0.8, 'the others joined after hold_s')
+        # never set, and the first connection takes every range before hold_s: the held ones leave, no wait for them
+        t0 = time.monotonic()
+        ytfetch.ranged_get(self.url, {}, out, n, None, conns=4, first=n // 2, chunk=n, gate=gate, hold=threading.Event(), hold_s=30)
+        with open(out, 'rb') as f:
+            self.assertEqual(f.read(), self.srv.data)
+        self.assertLess(time.monotonic() - t0, 2, 'nothing left: the held connections end')
+        self.srv.ranges = False
+        try:
+            t0 = time.monotonic()
+            with self.assertRaises(OSError):  # an error releases the held workers: no hang
+                ytfetch.ranged_get(self.url, {}, out, n, None, conns=4, first=50000, chunk=70000, gate=threading.Event(),
+                                   hold=threading.Event(), hold_s=30)
+            self.assertLess(time.monotonic() - t0, 25)
         finally:
             self.srv.ranges = True
 
@@ -1180,9 +1236,10 @@ class Redirect(unittest.TestCase):
 
         yd = type('M', (), {'YoutubeDL': YDL})
         a = type('A', (), {'cache_dir': '/tmp', 'node': 'node'})
-        # the car has no JS runtime (no jap-node22 since MyTube 0.1.4): yt-dlp gets none unless --node names one
-        self.assertEqual(ytfetch.ydl_params(type('A', (), {'cache_dir': '/tmp', 'node': None}), None)['js_runtimes'], {})
-        self.assertEqual(ytfetch.ydl_params(a, None)['js_runtimes'], {'node': {'path': 'node'}})
+        # jap-node22 is not required (MyTube 0.1.4): yt-dlp gets a runtime only for the last try (js=True) and --node
+        self.assertEqual(ytfetch.ydl_params(type('A', (), {'cache_dir': '/tmp', 'node': None}), None, js=True)['js_runtimes'], {})
+        self.assertEqual(ytfetch.ydl_params(a, None)['js_runtimes'], {})
+        self.assertEqual(ytfetch.ydl_params(a, None, js=True)['js_runtimes'], {'node': {'path': 'node'}})
         self.assertIsNone(ytfetch.main.__globals__['NODE'])
         info = ytfetch.extract(yd, a, 'https://www.youtube.com/watch?v=d1QurfIzO2E')
         self.assertEqual(info['id'], 's6NUEu1x64I')
@@ -1196,6 +1253,55 @@ class Redirect(unittest.TestCase):
         self.assertIsNone(ytfetch.redirect(ok))
 
 
+class Node22LastTry(unittest.TestCase):
+    """0.1.16: --node (jap-node22 when the car has it) only for the lookup's last try"""
+    OK = {'id': 'TestVideo01', 'formats': [{'vcodec': 'avc1.4d401f', 'protocol': 'https'}, {'ext': 'm4a', 'vcodec': 'none'}]}
+    BAD = {'id': 'TestVideo01', 'formats': [{'ext': 'm4a', 'vcodec': 'none'}]}
+
+    def run_tries(self, answers, node):
+        tries = []
+
+        class YDL:
+            def __init__(self, p):
+                self.p = p
+
+            def extract_info(self, url, download, process):
+                ea = self.p.get('extractor_args') or {}
+                kind = 'visionos' if ea else 'js' if self.p['js_runtimes'] else 'default'
+                tries.append(kind)
+                r = answers[kind]
+                if isinstance(r, Exception):
+                    raise r
+                return dict(r)
+
+        a = SimpleNamespace(cache_dir='/tmp', node=node, avc1=False)
+        try:
+            info = ytfetch.extract_once(type('M', (), {'YoutubeDL': YDL}), a, 'https://www.youtube.com/watch?v=TestVideo01')
+        except Exception as e:  # noqa: BLE001
+            info = e
+        return tries, info
+
+    def test_order(self):
+        ok, bad, err = self.OK, self.BAD, RuntimeError('refused')
+        # visionos plays: nothing else, with or without Node 22
+        for node in (None, '/n22'):
+            self.assertEqual(self.run_tries({'visionos': ok}, node)[0], ['visionos'])
+        # without Node 22: the default clients' answer as it is (unplayable says why), or their error
+        self.assertEqual(self.run_tries({'visionos': bad, 'default': bad}, None), (['visionos', 'default'], bad))
+        self.assertIsInstance(self.run_tries({'visionos': err, 'default': err}, None)[1], RuntimeError)
+        # with Node 22: the default clients without it first; with it only when they gave nothing playable or failed
+        self.assertEqual(self.run_tries({'visionos': bad, 'default': ok}, '/n22'), (['visionos', 'default'], ok))
+        self.assertEqual(self.run_tries({'visionos': bad, 'default': bad, 'js': ok}, '/n22'), (['visionos', 'default', 'js'], ok))
+        self.assertEqual(self.run_tries({'visionos': err, 'default': err, 'js': ok}, '/n22'), (['visionos', 'default', 'js'], ok))
+        # the last try failing too: what the try without the runtime found, else the last error
+        self.assertEqual(self.run_tries({'visionos': bad, 'default': bad, 'js': err}, '/n22'), (['visionos', 'default', 'js'], bad))
+        t, e = self.run_tries({'visionos': err, 'default': err, 'js': ValueError('js')}, '/n22')
+        self.assertEqual((t, str(e)), (['visionos', 'default', 'js'], 'js'))
+        # a live not started yet: no last try
+        up = {'id': 'TestVideo01', 'live_status': 'is_upcoming', 'formats': []}
+        self.assertEqual(self.run_tries({'visionos': up}, '/n22')[0], ['visionos'])
+
+
 class StartupScheduling(unittest.TestCase):
     def test_audio_starts_before_video_index_only_when_needed(self):
         for video_only in (False, True):
@@ -1205,8 +1311,10 @@ class StartupScheduling(unittest.TestCase):
                                        avc1=False, info=None, video_only=video_only, stream=True, dir=tmp)
                 audio_started = threading.Event()
                 info = {'id': args.id, 'title': 'Synthetic clip', 'duration': 120}
+                holds = []
 
-                def audio(*_args):
+                def audio(*_args, hold=None):
+                    holds.append(hold)
                     source = directory / 'audio.src.m4a'
                     source.write_bytes(b'fixture')
                     audio_started.set()
@@ -1216,7 +1324,12 @@ class StartupScheduling(unittest.TestCase):
                     self.assertEqual(audio_started.wait(0 if video_only else 2), not video_only)
                     return {'test': True}
 
-                def finish(_args, _meta, chosen, thread, done):
+                def finish(_args, _meta, chosen, thread, done, vstart=None):
+                    # 0.1.16: the audio's other connections wait for the video's start, which fetch_stream says
+                    self.assertIsInstance(vstart, threading.Event)
+                    self.assertFalse(vstart.is_set(), 'not before the video starts')
+                    if not video_only:
+                        self.assertIs(holds[0], vstart)
                     self.assertEqual(chosen, {'test': True})
                     if video_only:
                         self.assertIsNone(thread)

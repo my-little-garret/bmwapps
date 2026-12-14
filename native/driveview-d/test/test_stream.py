@@ -1244,7 +1244,7 @@ class FetchStream(unittest.TestCase):
         cls.srv.server_close()
         shutil.rmtree(cls.tmp)
 
-    def run_stream(self, data, webm, start_ms=0):
+    def run_stream(self, data, webm, start_ms=0, vstart=None):
         self.srv.data, self.srv.seen = data, []
         url = f'http://127.0.0.1:{self.srv.server_address[1]}/v'
         w = ytfetch.Window(10 ** 9, 0, start_ms)
@@ -1262,10 +1262,31 @@ class FetchStream(unittest.TestCase):
         ytfetch._out = out
         try:
             a = types.SimpleNamespace(start_ms=start_ms, video_only=True)
-            ytfetch.fetch_stream(a, {'duration_s': 30}, plan, None, {})
+            if vstart is not None:
+                vstart.out = out
+            ytfetch.fetch_stream(a, {'duration_s': 30}, plan, None, {}, *([vstart] if vstart is not None else []))
         finally:
             ytfetch._out = old
         return lay, asked, [json.loads(x) for x in out.getvalue().splitlines()], d
+
+    def test_vstart_is_set_once_the_start_video_is_said(self):
+        """0.1.16: the audio's other connections wait for this (ytfetch.fetch: audio_ranged's hold)"""
+        class Rec(threading.Event):
+            said = None
+
+            def set(self):
+                if not self.is_set():   # the video events out when it is set: ytd.js knows the start first
+                    self.said = [json.loads(x)['ms'] for x in self.out.getvalue().splitlines() if '"video"' in x]
+                super().set()
+        for name, webm in (('mp4', False), ('webm', True)):
+            with self.subTest(name):
+                for start_ms in (0, 4000):   # (the clip is ~12 s)
+                    v = Rec()
+                    lay, _, evs, _ = self.run_stream(self.webm if webm else self.mp4, webm, start_ms, vstart=v)
+                    from_ms = evs[0]['from_ms']
+                    self.assertTrue(v.is_set())
+                    self.assertTrue(v.said and v.said[-1] >= from_ms + ytfetch.VSTART_MS, (from_ms, v.said))
+                    self.assertLess(v.said[-1], evs[-2]['ms'], 'set at the start, not at the end: %s' % v.said)
 
     def test_first_range_covers_first_ms_and_progress_is_said_before_each_request(self):
         for name, webm in (('mp4', False), ('webm', True)):
@@ -1275,10 +1296,20 @@ class FetchStream(unittest.TestCase):
                 frags = lay['frags']
                 j = next(i for i, (_, m) in enumerate(frags) if m >= ytfetch.FIRST_MS)
                 want = max(frags[j][0] - frags[0][0], ytfetch.HEAD_BYTES)
-                self.assertEqual(asked[0][:2], (frags[0][0], frags[0][0] + want), 'one range to FIRST_MS')
                 self.assertEqual(asked[0][2], [])
+                if webm:
+                    # 0.1.16: the first range in two: about LEAD_MS of it by its bytes per ms, then the rest
+                    lead = max(ytfetch.HEAD_BYTES, want * ytfetch.LEAD_MS // frags[j][1])
+                    self.assertLess(lead, want * 3 // 4)
+                    self.assertEqual(asked[0][:2], (frags[0][0], frags[0][0] + lead), 'the lead first')
+                    self.assertEqual(asked[1][:2], (frags[0][0] + lead, frags[0][0] + want), 'then the rest to FIRST_MS')
+                    self.assertTrue(asked[1][2] and asked[1][2][-1] >= ytfetch.LEAD_MS // 2,
+                                    'the lead\'s frames said before the rest is asked: %s' % asked[1][2])
+                    asked = asked[1:]
+                else:
+                    self.assertEqual(asked[0][:2], (frags[0][0], frags[0][0] + want), 'one range to FIRST_MS')
                 self.assertTrue(asked[1][2] and asked[1][2][-1] >= ytfetch.FIRST_MS - 1000,
-                                'before the second request ytd.js knows all of the first: %s' % asked[1][2])
+                                'before the next request ytd.js knows all of the first: %s' % asked[1][2])
                 for i in range(2, len(asked)):
                     self.assertGreater(asked[i][2][-1], asked[i - 1][2][-1], 'and each time after')
                 st = evs[0]

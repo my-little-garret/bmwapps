@@ -47,9 +47,11 @@ HDR = struct.Struct('<4sHHHHHxxI4s8x')  # 32 bytes, record count at offset 16, c
 VP9 = b'VP9 '                            # index.bin codec (ytdec: MFX_CODEC_VP9); H.264 leaves it zero
 REC = struct.Struct('<IQIB')            # 17 bytes: pts_ms, pos, size, key
 CA = '/var/opt/mgu-python/current/ssl/cacert.pem'
-# No JS runtime on the car (MyTube 0.1.4: no jap-node22). visionos (PLAYER_CLIENTS) needs no JS solve, and without a
-# runtime yt-dlp's default clients still give full-speed https formats (2026-12-02: 6 videos, the same formats as with
-# Node 22+, full-speed downloads; the fallback 1.6-1.8 s instead of 3.8-4.0 s). --node P (tests, a car that has one) hands yt-dlp that runtime.
+# No JS runtime needed (MyTube 0.1.4: jap-node22 not required). visionos (PLAYER_CLIENTS) needs no JS solve, and without
+# a runtime yt-dlp's default clients still give full-speed https formats (2026-12-02: 6 videos, the same formats as with
+# Node 22+, full-speed downloads; the fallback 1.6-1.8 s instead of 3.8-4.0 s; 2026-12-14: 4 videos, visionos as fast
+# and the same formats with or without Node 22). --node P (0.1.16: the daemon passes jap-node22's when the car has it)
+# is used only by extract_once's last try: the default clients once more, with the runtime solving YouTube's challenges.
 NODE = None
 LEASE = '/run/mgu-uplink/lease.json'
 DEFAULT_CHECK_ID = 'dQw4w9WgXcQ'  # 3:33, avc1 720p 25 fps, AAC-LC 140: public and long-lived
@@ -57,7 +59,9 @@ DEFAULT_CHECK_ID = 'dQw4w9WgXcQ'  # 3:33, avc1 720p 25 fps, AAC-LC 140: public a
 AUDIO_FMT = 'ba[ext=m4a][acodec^=mp4a.40.2][format_note*=original]/ba[ext=m4a][acodec^=mp4a.40.2]/ba[ext=m4a]/ba'
 # audio: parallel Range requests (googlevideo paces each connection), in file order so the prefix grows first
 AUDIO_CONNS, AUDIO_FIRST, AUDIO_CHUNK = 4, 1 << 20, 2 << 20
-HEAD_MIN_MS = 30000  # audio.head.m4a covers at least this, and 1.5x the rest's estimated download time
+# audio.head.m4a covers at least this, and 1.5x the rest's estimated download time (that term rules on a slow link or a
+# long video; 0.1.16: 20 s, was 30 s: the single connection's head comes ~1/3 sooner on a fast one)
+HEAD_MIN_MS = 20000
 HEAD_STEP = 96 << 10  # while the first range comes in: a head is tried at most once per this many bytes
 
 
@@ -185,8 +189,15 @@ TRIM_MIN = 1 << 20      # punch at least this much at a time
 RAM_FLOOR = 24 << 20    # keep this much of the tmpfs free: the window waits instead
 WINDOW_BYTES = 48 << 20  # the window (ahead + behind) at the format's bitrate, at most
 BEHIND_BYTES = 16 << 20  # ... of which behind playback, at most
-AHEAD_MIN_MS = 15000     # the byte cap never cuts ahead below this (a play starts at 6 s fetched)
-FIRST_MS = 10000         # the first range covers this past the start (ytd.js starts at 6 s), not a blind chunk
+AHEAD_MIN_MS = 15000     # the byte cap never cuts ahead below this (a play starts at 4 s fetched: ytd.js startVideoMs)
+FIRST_MS = 10000         # the first range covers this past the start (ytd.js starts at 4 s), not a blind chunk
+# 0.1.16, WebM (its frames demuxed as they come): the first range asked in two, the first part about this much of it
+# (by its fragments' bytes per ms), so ytd.js can start before the whole first fragment (often 10-13 s) is in. An MP4's
+# fragment is used only whole (its mdat), so it keeps one request.
+LEAD_MS = 6000
+# the start's video (ytd.js startVideoMs: 4 s) in: until then (at most HOLD_S after the audio head) the audio fetches on
+# its one connection, so its other three do not take the link from the video's start
+VSTART_MS, HOLD_S = 4000, 4
 MEM_FLOOR = 600 << 20    # MemAvailable under this: the window goes to flash, or (in RAM) the fetch waits
 MEMINFO = '/proc/meminfo'
 REFRESH_MAX = 3          # new lookups in a row with no byte in between: the URL is gone for good
@@ -408,11 +419,14 @@ class PacedReader:
     """A file for the demuxers: the source's bytes from start on, in Range requests of chunk (the first one of first
     bytes), each only once the window has room. before_wait: called before each request and each wait (the progress
     events are throttled, so the last one may be behind what is fetched; said before blocking, ytd.js's fetched point
-    is the real one: 3.5 s said while 27.5 s was in held a play's start for seconds). on_wait: called while it waits."""
+    is the real one: 3.5 s said while 27.5 s was in held a play's start for seconds). on_wait: called while it waits.
+    first: the first request's size, or a list of the first requests' sizes (0.1.16: the start's lead, then the rest of
+    the first range, so a WebM's frames reach ytd.js before the whole first fragment is in)."""
 
     def __init__(self, src, start, window, free_ok, chunk=VIDEO_CHUNK, before_wait=None, first=None, on_wait=None):
         self.src, self.total, self.window, self.free_ok, self.chunk = src, src.size, window, free_ok, chunk
-        self.before_wait, self.first, self.on_wait = before_wait, first, on_wait
+        self.before_wait, self.on_wait = before_wait, on_wait
+        self.firsts = [x for x in (first if isinstance(first, (list, tuple)) else [first]) if x]
         self.buf, self.at, self.off, self.bytes = b'', 0, start, 0
 
     def read(self, n):
@@ -420,8 +434,7 @@ class PacedReader:
             if self.before_wait:
                 self.before_wait()
             self.window.wait_room(self.free_ok, self.on_wait)
-            e = min(self.off + (self.first or self.chunk), self.total)
-            self.first = None
+            e = min(self.off + (self.firsts.pop(0) if self.firsts else self.chunk), self.total)
             data = self.src.get(self.off, e)
             self.bytes += len(data)
             self.buf, self.at, self.off = self.buf[self.at:] + data, 0, e
@@ -1086,9 +1099,10 @@ def flatten_m4a(src, dst, limit=None, udta=b''):
 
 
 def ranged_get(url, headers, dst, total, on_chunk=None, conns=AUDIO_CONNS, first=AUDIO_FIRST, chunk=AUDIO_CHUNK,
-               ctx=None, timeout=15, gate=None, on_first=None):
+               ctx=None, timeout=15, gate=None, on_first=None, hold=None, hold_s=HOLD_S):
     """total bytes of url into dst with conns parallel Range requests, handed out in file order; with gate (an Event)
-    only the first connection runs until it is set.
+    only the first connection runs until it is set; with hold (an Event) too, then the others wait for it as well, at
+    most hold_s past the gate (0.1.16: the video's start, fetch_stream's vstart).
     on_chunk(prefix, done): after each chunk, under a lock; prefix = the bytes written from 0 without a gap.
     on_first(prefix): while the first range (from byte 0) comes in, after each read short of its end (not under the
     lock: the caller serializes it with on_chunk), so a head can start before the whole first range is in."""
@@ -1124,6 +1138,11 @@ def ranged_get(url, headers, dst, total, on_chunk=None, conns=AUDIO_CONNS, first
     def worker(k):
         if k and gate is not None:
             gate.wait()
+        if k and hold is not None:   # (polled: no range left, or an error, ends the wait too)
+            end = time.monotonic() + hold_s
+            while not hold.wait(min(0.1, max(0, end - time.monotonic()))) and time.monotonic() < end:
+                if st['err'] or st['next'] >= len(ranges):
+                    return
         while True:
             with lock:
                 if st['err'] or st['next'] >= len(ranges):
@@ -1639,12 +1658,13 @@ def no_captions(yt_dlp):
     ie._initial_extract = initial_extract
 
 
-def ydl_params(a, fmt, hook=None):
+def ydl_params(a, fmt, hook=None, js=False):
+    """js: hand yt-dlp --node as its JS runtime (extract_once's last try only); else none, whatever --node says."""
     return {'format': fmt, 'cachedir': a.cache_dir, 'logger': _Log(), 'quiet': True, 'noprogress': True,
             'no_warnings': True, 'noplaylist': True, 'fixup': 'never', 'concurrent_fragment_downloads': 4,
             # the API's default is no retry: one 20 s stall (googlevideo pacing) ended the video; a retry resumes it
             'retries': 10, 'socket_timeout': 30,
-            'js_runtimes': {'node': {'path': a.node}} if getattr(a, 'node', None) else {}, 'remote_components': [],
+            'js_runtimes': {'node': {'path': a.node}} if js and getattr(a, 'node', None) else {}, 'remote_components': [],
             'progress_hooks': [hook] if hook else []} | ydl_proxy()
 
 
@@ -1704,7 +1724,23 @@ def extract_once(yt_dlp, a, url):
                     return info
         except Exception:  # noqa: BLE001 - fall back to the default clients
             pass
-    return yt_dlp.YoutubeDL(ydl_params(a, None)).extract_info(url, download=False, process=False)
+    if not getattr(a, 'node', None):
+        return yt_dlp.YoutubeDL(ydl_params(a, None)).extract_info(url, download=False, process=False)
+    # with --node (jap-node22 on the car): the default clients without it first (~2 s faster: no player JS to load and
+    # solve), then once more with it, only when that failed or gave nothing playable
+    info = None
+    try:
+        info = yt_dlp.YoutubeDL(ydl_params(a, None)).extract_info(url, download=False, process=False)
+        if usable(info, a.avc1) or info.get('live_status') in ('is_upcoming', 'post_live'):
+            return info
+    except Exception:  # noqa: BLE001 - the last try below says what failed
+        pass
+    try:
+        return yt_dlp.YoutubeDL(ydl_params(a, None, js=True)).extract_info(url, download=False, process=False)
+    except Exception:  # noqa: BLE001
+        if info is not None:
+            return info   # what the try without the runtime found: unplayable says why
+        raise
 
 
 INFO_MAX_S = 1800  # stream URLs last ~6 h; a prefetch older than this is redone
@@ -1755,10 +1791,12 @@ def extract_cmd(a):
     return 0
 
 
-def audio_ranged(a, ya, info, meta, udta=lambda: b''):
+def audio_ranged(a, ya, info, meta, udta=lambda: b'', hold=None):
     """The audio format yt-dlp picks, fetched with ranged_get; audio.head.m4a + audio_head once the prefix
     covers max(HEAD_MIN_MS, 1.5x the rest's estimated time). None when the format is not plain https with a size.
-    udta(): the tags for the head (as far as known when it is written)."""
+    udta(): the tags for the head (as far as known when it is written). hold: ranged_get's (the video's start).
+    The head still covers the rest's estimated time 1.5x: held HOLD_S at most, the rest comes in time (20 s covers an
+    estimate under 8 s plus the hold; above that, its half is more than the hold)."""
     f = ya.process_ie_result(copy.deepcopy(info), download=False)
     f = (f.get('requested_downloads') or [f])[0]
     total = f.get('filesize')
@@ -1820,7 +1858,7 @@ def audio_ranged(a, ya, info, meta, udta=lambda: b''):
     ctx = tls_ctx()
     try:
         ranged_get(f['url'], f.get('http_headers') or {}, src, total, on_chunk, conns=AUDIO_CONNS, first=AUDIO_FIRST,
-                   chunk=AUDIO_CHUNK, ctx=ctx, gate=gate, on_first=on_first)
+                   chunk=AUDIO_CHUNK, ctx=ctx, gate=gate, on_first=on_first, hold=hold)
     except BaseException:
         os.remove(src)  # yt-dlp's fallback would take this holed file for a finished download (continuedl)
         raise
@@ -1940,9 +1978,10 @@ def window_store(a, w, bps):
     return {'punch': punch, 'need': need, 'dir': vdir, 'ram': vdir == a.video_dir, 'ram_why': ram_why}
 
 
-def fetch_stream(a, meta, plan, audio_thread, done_a):
+def fetch_stream(a, meta, plan, audio_thread, done_a, vstart=None):
     """The video from the fragment at --start-ms, through a PacedReader into the plan's folder, punched behind
-    playback; the audio as before, into <dir> (none with --video-only)."""
+    playback; the audio as before, into <dir> (none with --video-only). vstart (an Event): set once VSTART_MS of video
+    past the start is in, or the video ends (audio_ranged holds its other connections until then)."""
     w, src, lay, vdir = plan['w'], plan['src'], plan['lay'], plan['dir']
     frags = lay['frags']
     k = 0
@@ -1954,6 +1993,10 @@ def fetch_stream(a, meta, plan, audio_thread, done_a):
     # the first range: up to the first fragment FIRST_MS past the start (one request, then ytd.js can start)
     j = next((i for i in range(k + 1, len(frags)) if frags[i][1] >= from_ms + FIRST_MS), None)
     first = min(max((frags[j][0] if j is not None else lay['end']) - off, HEAD_BYTES), 4 * VIDEO_CHUNK)
+    # WebM: its LEAD_MS first, by the range's bytes per ms (the duration's end for a last fragment), then the rest
+    span = (frags[j][1] if j is not None else (meta['duration_s'] or 0) * 1000) - from_ms
+    lead = max(HEAD_BYTES, first * LEAD_MS // span) if lay['webm'] and span > 0 else first
+    firsts = [lead, first - lead] if lead < first * 3 // 4 else first
     emit(ev='stream', ahead_ms=w.ahead, behind_ms=w.behind, need=plan['need'], video_bytes=src.size, from_ms=from_ms,
          fragment=k, fragments=len(frags), dir=vdir, stored='ram' if plan['ram'] else 'flash',
          codec='vp9' if lay['webm'] else 'h264', **({'why': plan['ram_why']} if plan['ram_why'] else {}))
@@ -1973,11 +2016,14 @@ def fetch_stream(a, meta, plan, audio_thread, done_a):
         def free_ok():   # (flash: the window waits rather than fill /var/opt, shared with the Store)
             return ram_free(vdir) >= MIN_FREE
     trim = Trimmer(w, plan['punch'])
-    reader = PacedReader(src, off, w, free_ok, before_wait=say_video, first=first, on_wait=trim.poll)
+    reader = PacedReader(src, off, w, free_ok, before_wait=say_video, first=firsts, on_wait=trim.poll)
     def vprog(ms, frames, nbytes):
         w.fetched = ms
         last['now'] = (ms, frames, nbytes)
-        if tick_v():
+        if vstart is not None and not vstart.is_set() and ms >= from_ms + VSTART_MS:
+            say_video()   # (the start's video said at once, not at the throttle's next tick)
+            vstart.set()
+        elif tick_v():
             say_video()
 
     demux = demux_webm if lay['webm'] else demux_video
@@ -1986,6 +2032,9 @@ def fetch_stream(a, meta, plan, audio_thread, done_a):
                                    base=lay['base'])
     except Exception as e:  # noqa: BLE001 - a VP9 stream we cannot read: the daemon fetches again with --avc1
         fail(f'vp9: {e}' if lay['webm'] and not isinstance(e, OSError) else f'video: {e}')
+    finally:
+        if vstart is not None:
+            vstart.set()
     emit(ev='video', ms=ms, frames=frames, bytes=nbytes, dl=reader.bytes, waited=round(w.waited), pct=100)
     if audio_thread is not None:
         audio_thread.join()
@@ -2874,11 +2923,14 @@ def fetch(a):
     if live:
         return fetch_live(a, yt_dlp, url, info, meta, udta)
 
+    # 0.1.16: streaming, the audio's other connections wait for the video's start (fetch_stream sets it; no plan: at once)
+    vstart = threading.Event() if a.stream else None
+
     def audio():
         try:
             src = None
             try:
-                src = audio_ranged(a, ya, info, meta, udta)
+                src = audio_ranged(a, ya, info, meta, udta, hold=vstart)
             except Exception as e:  # noqa: BLE001 - yt-dlp's own download, as before 0.2.1
                 print(f'ranged audio failed, yt-dlp downloads it: {e}', file=sys.stderr, flush=True)
             if src is None:
@@ -2900,7 +2952,14 @@ def fetch(a):
     if not a.video_only:
         ta = threading.Thread(target=audio, daemon=True)
         ta.start()
-    plan = plan_stream(a, yt_dlp, url, yv, info) if a.stream else None
+    try:
+        plan = plan_stream(a, yt_dlp, url, yv, info) if a.stream else None
+    except BaseException:
+        if vstart is not None:
+            vstart.set()
+        raise
+    if vstart is not None and not plan:
+        vstart.set()   # the whole video (a spill): nothing to wait for; with a plan, fetch_stream sets it
     if a.video_only and not plan:
         fail('video: cannot stream it again from there')
     if plan:
@@ -2911,7 +2970,7 @@ def fetch(a):
             with open(tmp, 'w') as f:
                 json.dump(yt_dlp.YoutubeDL.sanitize_info(info), f)
             os.replace(tmp, keep)
-        return fetch_stream(a, meta, plan, ta, done_a)
+        return fetch_stream(a, meta, plan, ta, done_a, vstart)
 
     rfd, wfd = os.pipe()
     sys.stdout = io.TextIOWrapper(os.fdopen(wfd, 'wb'))  # yt-dlp writes outtmpl '-' to sys.stdout.buffer

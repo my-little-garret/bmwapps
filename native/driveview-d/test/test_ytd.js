@@ -158,6 +158,9 @@ async function main() {
         someip: someip, srcGen: srcGen, ytdec: fakeYtdec, cacheDir: cache, logDir: tmp, sock: path.join(tmp, 'ctl.sock'),
         watchdogMs: 800, tickMs: 200, keep: 40, stateDir: stateDir, noSetuid: true, spare: false, resume: false, fetchRetryMs: [],
         fetcher: [process.execPath, path.join(__dirname, 'fake_ytfetch.js'), ctl],
+        // the fake fetcher's timelines below were written for a start at 6 s of video (the default to 0.1.15; 4 s since
+        // 0.1.16, its own test: 'startup: ...')
+        startVideoMs: 6000,
         accountFile: acct, ytRequest: fakeYt, log: (m) => logs.push(m)
     });
     mkVideo('DemoVideo01', { mtime: Date.now() - 1000 });
@@ -856,6 +859,40 @@ async function main() {
         setMode('ok');
         c.send({ cmd: 'stop' });
         await c.waitFor((x) => x.ev === 'state' && x.state === 'idle');
+    });
+
+    // 0.1.16: less fetched before the start, and the decoder starts while the audio connects
+    await t('startup: playing at 4 s of video (the default since 0.1.16, was 6 s); the decoder launched before the player gets the audio file, once', async () => {
+        assert.strictEqual(new Daemon({}).opts.startVideoMs, 4000);
+        fs.writeFileSync(ctl, ''); setMode('ok');
+        d.opts.startVideoMs = 4000;
+        const logs0 = logs.length;
+        try {
+            await fetchPlay('FFFFFFFFFF4');
+            assert.strictEqual(d.fetchedMs, 5000, 'started on the fake\'s first video step (5 s), not its second (12 s)');
+            const mine = logs.slice(logs0), dec = mine.findIndex((m) => /^ytdec --dir /.test(m)), aud = mine.findIndex((m) => /^audio: \S+ \(\d+ B\) to the player$/.test(m));
+            assert.ok(dec >= 0 && aud > dec, 'decoder before the audio: ' + mine.filter((m) => /^ytdec |^audio: /.test(m)).join(' | '));
+            assert.strictEqual(mine.filter((m) => /^ytdec --dir /.test(m)).length, 1, 'one decoder');
+            assert.ok(d.child, 'it runs');
+            assert.ok(mine.some((m) => /^startup decoder_launch=\d+ ms$/.test(m)), 'the phase is logged');
+        } finally {
+            d.opts.startVideoMs = 6000;
+            c.send({ cmd: 'stop' });
+            await c.waitFor((x) => x.ev === 'state' && x.state === 'idle');
+        }
+    });
+
+    await t('startup: the audio failing to start ends the decoder launched beside it', async () => {
+        fs.writeFileSync(ctl, ''); setMode('ok');
+        const was = d.audio.play;
+        d.audio.play = () => Promise.reject(new Error('audio connect: E_NOT_POSSIBLE'));
+        try {
+            c.clear();
+            c.send({ cmd: 'play', id: 'FFFFFFFFFF5', rect: '1280x720' });
+            await c.waitFor((x) => x.ev === 'error' && /E_NOT_POSSIBLE/.test(x.msg), 6000);
+            assert.strictEqual(d.child, null, 'no decoder left');
+            assert.strictEqual(d.state, 'error');
+        } finally { d.audio.play = was; }
     });
 
     await t('fetcher error after playback began (and twice again): one "video incomplete" error, audio plays on', async () => {
@@ -2437,6 +2474,59 @@ async function main() {
         'internet uid: 30000', 'audio: head -> full at 1234 (waiting)', 'clientVersion 7.20251101.10.00'
     ].forEach((l) => dr.log(l));
 
+    // 0.1.16: Node.js 22 (jap-node22) used when the car has it, never required
+    await t('node22: thumbs and the lookup\'s last try on it when there (others may run it), else the car\'s Node 8; one that does not start: Node 8 from then on', async () => {
+        const root = fs.mkdtempSync(path.join(tmp, 'n22-')), n22 = path.join(root, 'node');
+        const nl = [];
+        const nd = new Daemon({ node22: n22, noSetuid: true, cacheDir: root, logDir: root, log: (m) => nl.push(m) });
+        const here = path.join(__dirname, '..');
+        assert.strictEqual(nd.opts.thumbCmd, null);
+        assert.strictEqual(new Daemon({}).opts.node22, '/var/opt/jap-node22/current/bin/node');
+        // none: Node 8, no --node
+        assert.deepStrictEqual(nd.thumbArgv(), [process.execPath, path.join(here, 'thumb.js')]);
+        assert.deepStrictEqual(nd.nodeArgs(), []);
+        // there but not for the fetch uid (0700): none
+        fs.writeFileSync(n22, '#!/bin/sh\nexit 0\n', { mode: 0o700 }); fs.chmodSync(n22, 0o700);
+        assert.strictEqual(nd.node22(), null);
+        fs.chmodSync(n22, 0o755);
+        assert.deepStrictEqual(nd.thumbArgv(), [n22, path.join(here, 'thumb.js')]);
+        assert.deepStrictEqual(nd.nodeArgs(), ['--node', n22]);
+        // the fetcher's jobs carry it, after the command
+        const spawned = [];
+        const sp = nd.spawnFetchUid;
+        nd.spawnFetchUid = (cmd, args) => { spawned.push(args); return { stdin: null, stdout: null, on: () => {} }; };
+        nd.proxySetting = () => null;
+        nd.spawnJob(['extract', '--cache-dir', 'C', '--', 'TestVideo01', 'f.json']);
+        assert.deepStrictEqual(spawned[0], ['extract', '--node', n22, '--cache-dir', 'C', '--', 'TestVideo01', 'f.json']);
+        nd.spawnFetchUid = sp;
+        // a thumb.js failure of its own ("thumb: ...") is no runtime failure; a runtime that does not start is
+        const run = async (body) => {
+            fs.writeFileSync(n22, '#!/bin/sh\n' + body + '\n'); fs.chmodSync(n22, 0o755);
+            try { await nd.thumbRun([n22], [], 16); return null; } catch (e) { return e; }
+        };
+        assert.strictEqual((await run('echo "thumb: http 404" >&2; exit 1')).noStart, false);
+        assert.strictEqual((await run('echo "node: error while loading shared libraries: libatomic.so.1" >&2; exit 127')).noStart, true);
+        assert.strictEqual((await run('printf 0123456789abcdef')), null, 'exactly the bytes: fine');
+        // thumbFetch: Node 22 failing to start -> this thumb on Node 8, and Node 8 from then on (logged once)
+        const cmds = [];
+        nd.thumbRun = (cmd) => { cmds.push(cmd[0]); return cmd[0] === n22 ? Promise.reject(Object.assign(new Error('exit 127'), { noStart: true })) : Promise.resolve(Buffer.alloc(16)); };
+        assert.strictEqual((await nd.thumbFetch(['TestVideo01'], 16)).length, 16);
+        assert.deepStrictEqual(cmds, [n22, process.execPath]);
+        assert.strictEqual(nd.node22(), null, 'not used again');
+        assert.deepStrictEqual(nd.nodeArgs(), []);
+        await nd.thumbFetch(['TestVideo01'], 16);
+        assert.deepStrictEqual(cmds, [n22, process.execPath, process.execPath]);
+        assert.deepStrictEqual(nl.filter((m) => /^thumbs: /.test(m)), ['thumbs: on Node.js 22 (' + n22 + ')', 'thumbs: Node.js 22 did not start (exit 127), the car\'s Node 8 from now on']);
+        // a thumb that fails on its own on Node 22: no fallback, Node 22 kept
+        const nd2 = new Daemon({ node22: n22, noSetuid: true, cacheDir: root, logDir: root, log: () => {} });
+        nd2.thumbRun = () => Promise.reject(Object.assign(new Error('thumb: http 404'), { noStart: false }));
+        let e2 = null;
+        try { await nd2.thumbFetch(['TestVideo01'], 16); } catch (e) { e2 = e; }   // (Node 8: no assert.rejects)
+        assert.ok(e2 && /http 404/.test(e2.message));
+        assert.strictEqual(nd2.node22(), n22);
+        rmrf(root);
+    });
+
     await t('send_logs: one POST to MGU_YT_REPORT_URL/v1/report as the fetch helper -> logs_sent with the relay\'s id', async () => {
         assert.strictEqual(dr.opts.reportUrl, 'http://127.0.0.1:' + srv.address().port, 'the env override');
         assert.strictEqual(new Daemon({ reportUrl: 'https://x.example' }).opts.reportUrl, 'https://x.example', 'the option wins');
@@ -3000,8 +3090,9 @@ async function main() {
         mkVideo(id);
         const at = (s) => { const x = tile(id, V, 'Long one', 'Chan R', '1:00'); x.tileRenderer.onSelectCommand.watchEndpoint.startTimeSeconds = s; return x; };
         const hist = (s) => browsePage([{ shelfRenderer: { content: { horizontalListRenderer: { items: [at(s)] } } } }]);
-        const start = async (carMs, play, done) => {
+        const start = async (carMs, play, done, kept) => {
             d.positions()[id] = { ms: carMs, total: 60000, done: !!done, at: Date.now() };
+            if (!kept) d.account.histKept = null;   // (0.1.16: the History is kept 90 s; each case here asks afresh)
             calls.length = 0; yt.calls.length = 0; c.clear();
             c.send(Object.assign({ cmd: 'play', id: id, rect: '1280x720' }, play));
             await c.waitFor((x) => x.ev === 'state' && x.state === 'playing', 5000);
@@ -3022,6 +3113,26 @@ async function main() {
             assert.deepStrictEqual(await start(20000, { at: 30000 }), [30000, []], 'the tile\'s at, further: no History asked');
             assert.deepStrictEqual(await start(45000, { at: 30000 }), [45000, []], 'the car further than the tile');
             assert.deepStrictEqual(await start(59000, undefined, true), [40000, ['FEhistory']], 'watched to the end here: YouTube\'s');
+            // 0.1.16: the History kept 90 s: the next play reads it without asking; a prefetch (the controller resting on a
+            // tile) asks it ahead, once, and the play after it asks nothing
+            assert.deepStrictEqual(await start(20000, undefined, false, true), [40000, []], 'kept: not asked again');
+            d.account.histKept = null; yt.calls.length = 0;
+            c.send({ cmd: 'prefetch', id: id });
+            c.send({ cmd: 'prefetch', id: id });
+            await waitUntil(() => d.account.histKept && ytCalls('/browse').length === 1);
+            await d.account.histKept.p;
+            assert.deepStrictEqual(ytCalls('/browse').map((x) => x.body.browseId), ['FEhistory'], 'asked ahead once');
+            assert.deepStrictEqual(await start(20000, undefined, false, true), [40000, []], 'the play after the prefetch: not asked');
+            // a failed ask ahead is not asked again by the next tiles for 15 s, but a play asks again
+            d.account.histKept = null; yt.calls.length = 0;
+            yt.browse = () => ({ status: 503, headers: {}, body: '' });
+            c.send({ cmd: 'prefetch', id: id });
+            await waitUntil(() => d.account.histKept && d.account.histKept.failed);
+            c.send({ cmd: 'prefetch', id: id });
+            await sleep(100);
+            assert.strictEqual(ytCalls('/browse').length, 1, 'a failure kept for the tiles');
+            yt.browse = (h, b) => ok(b.browseId === 'FEhistory' ? hist(40) : {});
+            assert.deepStrictEqual(await start(20000, undefined, false, true), [40000, ['FEhistory']], 'the play asks again');
             yt.slow = { '/youtubei/v1/browse': 3000 };
             const logs0 = logs.length;
             assert.deepStrictEqual((await start(20000))[0], 20000, 'History slow: the car\'s, after 2.5 s');
@@ -3040,6 +3151,7 @@ async function main() {
         d.opts.resume = true; d.opts.spare = true;
         try {
             signIn();
+            d.account.histKept = null;   // (kept 90 s since 0.1.16: the last test's)
             yt.browse = (h, b) => ok(b.browseId === 'FEhistory' ? browsePage([{ shelfRenderer: { content: { horizontalListRenderer: { items: [at(40)] } } } }]) : {});
             yt.slow = { '/youtubei/v1/browse': 1000 };
             c.clear();

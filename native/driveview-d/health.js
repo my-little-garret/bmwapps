@@ -95,8 +95,11 @@ function probes(d, version, ms, budget) {
     return [
         [['service', 'node'], function (put) {
             put('service', true, 'driveview-d ' + version);
-            // the car's own Node runs the service and the thumbnails (thumb.js): no jap-node22 since MyTube 0.1.4
-            put('node', Number(process.versions.node.split('.')[0]) >= 8, 'Node ' + process.version + ' runs the service');
+            // the car's own Node runs the service; the thumbnails (thumb.js) too, unless the car has Node.js 22 (jap-node22,
+            // never required: 0.1.16 uses it when there, ytd.js node22). Its absence is no fault
+            const n22 = typeof d.node22 === 'function' && !d.opts.thumbCmd ? d.node22() : null;
+            put('node', Number(process.versions.node.split('.')[0]) >= 8, 'Node ' + process.version + ' runs the service' +
+                (n22 ? ', Node.js 22 the thumbnails' : ''));
         }],
         [['python'], function (put) {
             return first(o.fetcher[0], ['--version'], ms).then(function (ls) { put('python', true, 'mgu-python: ' + clean(ls[0]).slice(0, 40)); },
