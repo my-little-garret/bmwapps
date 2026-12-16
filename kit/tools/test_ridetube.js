@@ -1160,6 +1160,21 @@ async function appFrames() {
         await until(() => d.cmds('warm').length === 2, 1000, 'warm on showing a list');
         assert.deepStrictEqual(d.cmds('warm')[1], { cmd: 'warm' });
         console.log('ok   warm: on hello and on each list shown, with cap warm only');
+        // 0.1.23 level: "Even out the volume" (on by default) said after each hello and on a change - with cap level only
+        assert.strictEqual(d.cmds('level').length, 0, 'no cap level: never sent');
+        d.send({ ev: 'hello', service: '0.1.18', caps: ['loop', 'warm', 'level'] });
+        await until(() => d.cmds('level').length === 1, 1000, 'level on hello');
+        assert.deepStrictEqual(d.cmds('level')[0], { cmd: 'level', on: true }, 'on unless switched off');
+        hu.ctx.settings.set('even_volume', false);
+        await until(() => d.cmds('level').length === 2, 1000, 'level off on the change');
+        assert.deepStrictEqual(d.cmds('level')[1], { cmd: 'level', on: false });
+        d.send({ ev: 'hello', service: '0.1.18', caps: ['loop', 'warm', 'level'] });
+        await until(() => d.cmds('level').length === 3, 1000, 'said again on hello');
+        assert.deepStrictEqual(d.cmds('level')[2], { cmd: 'level', on: false });
+        hu.ctx.settings.set('even_volume', true);
+        await until(() => d.cmds('level').length === 4, 1000, 'on again');
+        assert.ok(hu.ctx.settings.schema.some((s) => s.key === 'even_volume' && s.type === 'bool' && s.default === true), 'in the settings sheet, on');
+        console.log('ok   level: said on hello and on a change, cap level only');
         // When a tile's video ends, the app plays the next one in its row after 5 s.
         tile.run();
         await until(() => (d.cmds('play').slice(-1)[0] || {}).id === 'ABCDEFGHIJK', 2000, 'played');

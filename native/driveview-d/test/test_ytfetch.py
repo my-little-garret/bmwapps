@@ -1117,7 +1117,14 @@ class Online(unittest.TestCase, Pipeline):
             self.assertIn('audio_ready', kinds)
             # a head only when the prefix covered HEAD_MIN_MS before the whole 3.4 MB was in (chunk order, speed)
             hd = next((e for e in evs if e['ev'] == 'audio_head'), None)
-            self.assertEqual(sorted(os.listdir(out)), (['audio.head.m4a'] if hd else []) + ['audio.m4a', 'index.bin', 'meta.json', 'video.h264'])
+            self.assertEqual(sorted(os.listdir(out)), (['audio.head.m4a'] if hd else []) + ['audio.m4a', 'index.bin', 'level.json', 'meta.json', 'video.h264'])
+            # 0.1.18: YouTube's figure for this video (-13.0 LKFS on 2026-12-16): 2 steps down, the head and audio.m4a alike
+            with open(os.path.join(out, 'level.json')) as f:
+                lv = json.load(f)
+            self.assertTrue(lv['how'].startswith('YouTube (format 140'), lv)
+            self.assertEqual(lv['steps'], ytfetch.level_steps(lv['lkfs']))
+            self.assertIn('audio level: audio.m4a.part %+d steps, ' % lv['steps'], p.stderr)
+            self.assertAlmostEqual(loudness(os.path.join(out, 'audio.m4a')), lv['lkfs'] + lv['steps'] * ytfetch.LEVEL_STEP_DB, delta=0.5)
             if hd:
                 self.assertLess(kinds.index('audio_head'), kinds.index('audio_ready'))
                 self.check_head(os.path.join(out, 'audio.head.m4a'), os.path.join(out, 'audio.m4a'), hd['ms'])
@@ -1215,6 +1222,249 @@ class CheckJson(unittest.TestCase):
         self.assertEqual(ytfetch._why(urllib.error.URLError(OSError(errno.EHOSTUNREACH, 'No route to host'))), 'no route to host')
         self.assertEqual(ytfetch._why(urllib.error.URLError(OSError(5, 'odd 10.0.0.1'))), 'failed')
         self.assertEqual(ytfetch._why(ValueError('10.0.0.1')), 'failed')
+
+
+MTGAIN = os.path.join(ROOT, 'prebuilt', 'mtgain')   # the shipped static binary (native/mtgain, make target)
+
+
+def pcm(path):
+    """decoded float samples (a strict decode: any error fails)"""
+    import array
+    r = subprocess.run([FF, '-v', 'error', '-xerror', '-err_detect', 'explode', '-i', path, '-f', 'f32le', '-acodec',
+                        'pcm_f32le', '-'], capture_output=True)
+    assert r.returncode == 0, r.stderr[-300:]
+    a = array.array('f')
+    a.frombytes(r.stdout)
+    return a
+
+
+def scaled(orig, got, k, step=1):
+    """got is orig times k, to float rounding (k = 2^(steps/4): not a power of two unless steps % 4 == 0)"""
+    return all(abs(y - x * k) <= 1e-6 * max(1.0, abs(x)) for x, y in zip(orig[::step], got[::step]))
+
+
+def loudness(path):
+    return json.loads(subprocess.run([MTGAIN, '--measure', path], capture_output=True, text=True).stdout)['lkfs']
+
+
+# what keep_loudness keeps, as YouTube said it for PSY's Gangnam Style (2026-12-16) and for "Me at the zoo", whose
+# 140 comes twice (the DRC one quieter)
+GANGNAM = {'track': -7.31, 'target': -14.0, 'fmts': [['140', False, '', 6.69], ['251', False, '', 6.69]]}
+ZOO = {'track': -23.67, 'target': -14.0, 'fmts': [['140', False, '', -9.67], ['140', True, '', -2.92]]}
+
+
+class Leveling(unittest.TestCase):
+    """0.1.18: every video about as loud (keep_loudness, level_lkfs, Level; mtgain itself: native/mtgain/test)"""
+
+    @classmethod
+    def setUpClass(cls):
+        os.makedirs(TMP, exist_ok=True)
+        cls.tmp = tempfile.mkdtemp(dir=TMP)
+        if FF:
+            frag = os.path.join(cls.tmp, 'a.frag.m4a')
+            ff('-i', clip(TMP), '-map', '0:a:0', '-c', 'copy', *FRAG, frag)
+            cls.flat = os.path.join(cls.tmp, 'a.m4a')
+            ytfetch.flatten_m4a(frag, cls.flat)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(dir=self.tmp)
+        self.err = io.StringIO()
+        p = patch.object(sys, 'stderr', self.err)
+        p.start()
+        self.addCleanup(p.stop)
+        m = patch.object(ytfetch, 'MTGAIN', MTGAIN)
+        m.start()
+        self.addCleanup(m.stop)
+
+    def work(self, name='w.m4a'):
+        p = os.path.join(self.dir, name)
+        shutil.copyfile(self.flat, p)
+        return p
+
+    def test_keep_loudness_from_the_player_responses(self):
+        import types
+        prs = [{'videoDetails': {'videoId': 'jNQXAC9IVRw'}, 'captions': {},
+                'playerConfig': {'audioConfig': {'loudnessDb': -9.67, 'trackAbsoluteLoudnessLkfs': -23.67, 'loudnessTargetLkfs': -14}}},
+               {'videoDetails': {'videoId': 'jNQXAC9IVRw'}, 'playerConfig': {'audioConfig': {'trackAbsoluteLoudnessLkfs': -23.67}},
+                'streamingData': {'adaptiveFormats': [
+                    {'itag': 140, 'mimeType': 'audio/mp4; codecs="mp4a.40.2"', 'loudnessDb': -9.6700001},
+                    {'itag': 140, 'mimeType': 'audio/mp4; codecs="mp4a.40.2"', 'loudnessDb': -2.92, 'isDrc': True},
+                    {'itag': 140, 'mimeType': 'audio/mp4; codecs="mp4a.40.2"', 'loudnessDb': -9.67},   # (the same again)
+                    {'itag': 137, 'mimeType': 'video/mp4', 'loudnessDb': 1.0},
+                    {'itag': 251, 'mimeType': 'audio/webm', 'loudnessDb': 'x'}]}},
+               {'videoDetails': {}}, None]
+
+        class IE:
+            def _initial_extract(self, *a):
+                return ('page', {}, {}, False, prs, 'player')
+        yd = types.SimpleNamespace(extractor=types.SimpleNamespace(youtube=types.SimpleNamespace(
+            _video=types.SimpleNamespace(YoutubeIE=IE))))
+        with patch.dict(ytfetch.LOUDNESS, clear=True):
+            ytfetch.no_captions(yd)
+            ytfetch.keep_loudness(yd)
+            ytfetch.keep_loudness(yd)   # idempotent: wrapped once
+            ytfetch.no_captions(yd)     # (and no_captions still sees itself)
+            r = IE()._initial_extract('u')
+            self.assertNotIn('captions', r[4][0])
+            self.assertEqual(ytfetch.LOUDNESS['jNQXAC9IVRw'], {'track': -23.67, 'target': -14.0, 'fmts': ZOO['fmts']})
+        ytfetch.keep_loudness(types.SimpleNamespace(extractor=types.SimpleNamespace()))   # layout changed: no-op
+
+        def ie_fails(self, *a):
+            return ('page', {}, {}, False, [{'videoDetails': {'videoId': 'x'}, 'playerConfig': 5}], 'player')
+        IE._initial_extract = ie_fails
+        ytfetch.keep_loudness(yd)
+        self.assertEqual(IE()._initial_extract('u')[0], 'page', 'odd responses: never the extraction\'s failure')
+
+    def test_extract_puts_it_in_the_info(self):
+        import types
+        with patch.dict(ytfetch.LOUDNESS, {'dQw4w9WgXcQ': GANGNAM}, clear=True), \
+                patch.object(ytfetch, 'extract_once', lambda y, a, u, s=None: {'id': 'dQw4w9WgXcQ', 'formats': []}):
+            info = ytfetch.extract(None, types.SimpleNamespace(), 'https://www.youtube.com/watch?v=dQw4w9WgXcQ')
+        self.assertEqual(info[ytfetch.LEVEL_KEY], GANGNAM)
+        with patch.dict(ytfetch.LOUDNESS, clear=True), \
+                patch.object(ytfetch, 'extract_once', lambda y, a, u, s=None: {'id': 'dQw4w9WgXcQ', 'formats': []}):
+            self.assertNotIn(ytfetch.LEVEL_KEY, ytfetch.extract(None, types.SimpleNamespace(), 'u'))
+
+    def test_level_lkfs_and_steps(self):
+        lk = ytfetch.level_lkfs
+        self.assertEqual(lk({ytfetch.LEVEL_KEY: GANGNAM}, {'format_id': '140'}), (-7.31, 'format 140'))
+        self.assertEqual(lk({ytfetch.LEVEL_KEY: ZOO}, {'format_id': '140'}), (-23.67, 'format 140'))
+        self.assertEqual(lk({ytfetch.LEVEL_KEY: ZOO}, {'format_id': '140-drc'}), (-16.92, 'format 140-drc'))
+        self.assertEqual(lk({ytfetch.LEVEL_KEY: ZOO}, {'format_id': '139'}), (-23.67, 'the video'))
+        two = {'track': -20.0, 'fmts': [['140', False, 'en.4', -3.0], ['140', False, 'ko.3', -8.0]]}
+        self.assertEqual(lk({ytfetch.LEVEL_KEY: two}, {'format_id': '140', 'language': 'ko'}), (-22.0, 'format 140'))
+        self.assertEqual(lk({ytfetch.LEVEL_KEY: two}, {'format_id': '140'}), (-20.0, 'the video'), 'which one: the video\'s')
+        self.assertEqual(lk({}, {'format_id': '140'}), (None, 'none from YouTube'))
+        self.assertEqual(lk({ytfetch.LEVEL_KEY: {'fmts': [], 'track': None}}, None), (None, 'none from YouTube'))
+        st = ytfetch.level_steps
+        self.assertEqual([st(x) for x in (-7.31, -13.01, -16.0, -18.3, -23.67, -40, 10)], [-6, -2, 0, 2, 4, 4, -16])
+
+    @unittest.skipUnless(FF and os.access(MTGAIN, os.X_OK), 'needs ffmpeg and prebuilt/mtgain')
+    def test_youtube_figure_every_file_alike_and_kept_for_the_folder(self):
+        a = SimpleNamespace(dir=self.dir)
+        lv = ytfetch.Level(a)
+        lv.decide({ytfetch.LEVEL_KEY: GANGNAM}, {'format_id': '140'})
+        self.assertEqual((lv.steps, lv.lkfs), (-6, -7.31))
+        lv.decide({ytfetch.LEVEL_KEY: ZOO}, {'format_id': '140'})   # once decided, it holds
+        self.assertEqual(lv.steps, -6)
+        orig = pcm(self.flat)
+        for name in ('audio.head.m4a.part', 'audio.m4a.part'):
+            p = self.work(name)
+            lv.apply(p)
+            got = pcm(p)
+            self.assertEqual(len(got), len(orig))
+            self.assertTrue(scaled(orig, got, 2 ** -1.5, 97), name)
+        self.assertIn('audio level: YouTube (format 140) -7.3 LKFS -> -9.0 dB (-6 steps, target -16)', self.err.getvalue())
+        self.assertIn('audio.m4a.part -6 steps, ', self.err.getvalue())
+        with open(os.path.join(self.dir, 'level.json')) as f:
+            self.assertEqual(json.load(f), {'steps': -6, 'lkfs': -7.31, 'how': 'YouTube (format 140)'})
+        again = ytfetch.Level(a)   # a later fetch into this folder (a quality restart): the same steps, no new figure
+        again.decide({ytfetch.LEVEL_KEY: ZOO}, {'format_id': '140'})
+        self.assertEqual(again.steps, -6)
+        self.assertIn("this folder's", again.how)
+
+    @unittest.skipUnless(FF and os.access(MTGAIN, os.X_OK), 'needs ffmpeg and prebuilt/mtgain')
+    def test_measured_when_youtube_gives_none(self):
+        lv = ytfetch.Level(SimpleNamespace(dir=self.dir))
+        lv.decide({}, {'format_id': '140'})
+        self.assertIsNone(lv.steps)
+        p = self.work()
+        before = loudness(p)
+        lv.apply(p)
+        self.assertEqual(lv.steps, ytfetch.level_steps(before))
+        self.assertNotEqual(lv.steps, 0, 'the clip is far from the target')
+        self.assertAlmostEqual(loudness(p) - before, lv.steps * ytfetch.LEVEL_STEP_DB, delta=0.05)
+        self.assertIn('audio level: measured (none from YouTube)', self.err.getvalue())
+
+    @unittest.skipUnless(FF, 'needs ffmpeg')
+    def test_off_no_tool_or_a_failing_tool_leave_the_files_alone(self):
+        def same(lv):
+            p = self.work()
+            with open(p, 'rb') as f:
+                before = f.read()
+            lv.apply(p)
+            with open(p, 'rb') as f:
+                return f.read() == before
+        off = ytfetch.Level(SimpleNamespace(dir=self.dir, no_level=True))
+        off.decide({ytfetch.LEVEL_KEY: GANGNAM}, {'format_id': '140'})
+        self.assertEqual((off.steps, off.how), (0, 'off'))
+        self.assertTrue(same(off))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'level.json')))
+        with patch.object(ytfetch, 'MTGAIN', os.path.join(self.dir, 'none')):
+            gone = ytfetch.Level(SimpleNamespace(dir=self.dir))
+            self.assertTrue(same(gone))
+            self.assertEqual((gone.steps, gone.how), (0, 'no mtgain'))
+            told = ytfetch.Level(SimpleNamespace(dir=tempfile.mkdtemp(dir=self.tmp)))
+            told.decide({ytfetch.LEVEL_KEY: GANGNAM}, {'format_id': '140'})
+            self.assertTrue(same(told))   # a figure but no tool to apply it: the file as it was, the fetch goes on
+            self.assertIn('left as it is: mtgain failed', self.err.getvalue())
+
+    @unittest.skipUnless(FF and os.access(MTGAIN, os.X_OK), 'needs ffmpeg and prebuilt/mtgain')
+    def test_resume_head_and_live_files_silence_stays_silent(self):
+        """lead_m4a (a resume's head) and live_m4a: silent frames first, then the real ones, in two chunks"""
+        adts = os.path.join(self.tmp, 'a.adts')
+        if not os.path.exists(adts):
+            ff('-i', self.flat, '-c', 'copy', '-f', 'adts', adts)
+        with open(adts, 'rb') as f:
+            cfg, frames = ytfetch.adts_frames(f.read())
+        frames = frames[:400]
+        with open(self.flat, 'rb') as f:
+            moov = f.read()
+        moov = moov[moov.find(b'moov') - 4:]
+        tk = ytfetch.trak_info(moov)
+        files = []
+        p = os.path.join(self.dir, 'resume.m4a')
+        ytfetch.lead_m4a(p, tk['ts'], tk['stsd'], ytfetch.SILENT_AAC[2], 1024 * 300, frames, [1024] * len(frames))
+        files.append(p)
+        q = os.path.join(self.dir, 'audio.live.0.m4a')
+        ytfetch.live_m4a(q, 44100, 2, bytes([2 << 3 | 4 >> 1, (4 & 1) << 7 | 2 << 3]), 300, frames)
+        files.append(q)
+        for path in files:
+            with self.subTest(path):
+                orig = pcm(path)
+                lv = ytfetch.Level(SimpleNamespace(dir=tempfile.mkdtemp(dir=self.tmp)))
+                lv.decide({ytfetch.LEVEL_KEY: GANGNAM}, {'format_id': '140'})
+                lv.apply(path)
+                got = pcm(path)
+                self.assertEqual(len(got), len(orig))
+                cut = 300 * 1024 * 2
+                self.assertFalse(any(got[:cut - 4096]), 'the silence stays silent')
+                self.assertTrue(scaled(orig[cut:], got[cut:], 2 ** -1.5, 53))
+                self.assertIn(f'{os.path.basename(path)} -6 steps, 400/700 frames (', self.err.getvalue())
+
+    @unittest.skipUnless(FF and os.access(MTGAIN, os.X_OK), 'needs ffmpeg and prebuilt/mtgain')
+    def test_audio_ranged_levels_the_head_it_hands_on(self):
+        with open(os.path.join(self.tmp, 'a.frag.m4a'), 'rb') as f:
+            data = f.read()
+        srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), _Ranges)
+        srv.data, srv.seen, srv.ranges, srv.at = data, [], True, []
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        info = {'protocol': 'http', 'filesize': len(data), 'url': f'http://127.0.0.1:{srv.server_address[1]}/a',
+                'http_headers': {}, 'format_id': '140', ytfetch.LEVEL_KEY: GANGNAM}
+
+        class Ya:
+            def process_ie_result(self, i, download):
+                return dict(i)
+        buf = io.StringIO()
+        a = SimpleNamespace(dir=self.dir)
+        lv = ytfetch.Level(a)
+        with patch.object(ytfetch, '_out', buf), patch.object(ytfetch, 'HEAD_MIN_MS', 10000), \
+                patch.object(ytfetch, 'AUDIO_FIRST', 60000), patch.object(ytfetch, 'AUDIO_CHUNK', 60000):
+            src = ytfetch.audio_ranged(a, Ya(), info, {'duration_s': 60}, level=lv)
+        heads = [e for e in map(json.loads, buf.getvalue().splitlines()) if e['ev'] == 'audio_head']
+        self.assertEqual(len(heads), 1)
+        self.assertEqual(lv.steps, -6)
+        head = os.path.join(self.dir, 'audio.head.m4a')
+        flat = os.path.join(self.dir, 'flat.m4a')
+        ytfetch.flatten_m4a(src, flat)   # the same frames, as they came
+        h, o = pcm(head), pcm(flat)
+        self.assertTrue(0 < len(h) < len(o))
+        self.assertTrue(scaled(o[:len(h) - 2048], h[:len(h) - 2048], 2 ** -1.5, 31))
 
 
 class Redirect(unittest.TestCase):
@@ -1337,8 +1587,9 @@ class StartupScheduling(unittest.TestCase):
                 info = {'id': args.id, 'title': 'Synthetic clip', 'duration': 120}
                 holds = []
 
-                def audio(*_args, hold=None):
+                def audio(*_args, hold=None, level=None):
                     holds.append(hold)
+                    self.assertIsInstance(level, ytfetch.Level)   # 0.1.18: the fetch's leveling, for the heads
                     source = directory / 'audio.src.m4a'
                     source.write_bytes(b'fixture')
                     audio_started.set()

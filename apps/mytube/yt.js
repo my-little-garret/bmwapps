@@ -11,6 +11,7 @@
  *                         health (cap health), related{id} (cap related)
  *                         prefetch{id}: the stream lookup ahead (the controller resting on a tile, a finger down on one);
  *                         warm (cap warm, 0.1.22): a list shows, the account's History read ahead
+ *                         level{on} (cap level, 0.1.23): "Even out the volume", after each hello and on a change
  *                         comments{id} (cap comments), summary{id} (cap summary), gemini_key{key:null}: the Gemini key removed
  *                         library, download{id,meta,quality}, remove{id}, auto_download{max} (cap download)
  *          Daemon -> app: (a played video is deleted from the car once stopped; a download stays until removed and
@@ -424,6 +425,8 @@ class Model {
     /** Repeat: the service plays the video again from 0 at its end, nothing fetched again but a stream's video window
      *  (cap loop, 0.5.8; it holds for this connection: said again on each hello). False: an older service */
     loop(on) { return this.can('loop') ? this.send({ cmd: 'loop', on: !!on }) : false; }
+    /** 0.1.23: the volume evened out between videos (service 0.1.18 `level`; on unless switched off) */
+    level(on) { return this.can('level') ? this.send({ cmd: 'level', on: !!on }) : false; }
     toggle() {
         if (this.state === 'playing') return this.send({ cmd: 'pause' });
         if (this.state === 'paused') return this.send({ cmd: 'resume' });

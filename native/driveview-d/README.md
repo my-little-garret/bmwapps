@@ -140,6 +140,34 @@ about 1.1 GB an hour of 720p before). By [@7amoody1985](https://github.com/7amoo
 - Not covered: a seek in the first seconds of a play, before `audio.m4a` is whole, moves the window only (a restream
   would stop the fetch that writes the audio); nothing is punched that early.
 
+## Volume leveling (0.1.18)
+
+At the same car volume, one video was loud and the next quiet. YouTube measures every video's loudness, for example
+PSY's Gangnam Style at -7.3 LKFS and a YTN report at -24.5 (2026-12-16). Since 0.1.18 the fetcher moves each video
+toward -16 LKFS before the player gets it:
+
+- **The figure.** yt-dlp drops YouTube's loudness, so `ytfetch.py keep_loudness` reads it from the player responses:
+  `audioConfig.trackAbsoluteLoudnessLkfs`, and each audio format's `loudnessDb` against `loudnessTargetLkfs`.
+  `extract` puts it in the info as `mytube_loudness`, so the prefetch's file has it too. `level_lkfs` picks the
+  figure for the format yt-dlp chose (its DRC variant and language), else the video's own.
+- **No figure** (a live broadcast; a yt-dlp whose internals moved): `mtgain --measure` measures the first file
+  instead. That is the head, or a live's first file with about a minute of audio.
+- **The gain.** `native/mtgain` moves every AAC frame's `global_gain` in place, in whole steps of 1.505 dB. Nothing
+  is re-encoded and the file size stays the same; a decoder's output is the original's times 2^(steps/4).
+  - Louder videos come down by as much as needed (at most 24 dB).
+  - Quieter ones go up by at most 6 dB (4 steps), since quiet speech and music have the headroom. On the YTN report
+    (peak -4.4 dBFS), +6 dB clips 0.0014 % of the samples, and +9 dB would clip 0.019 %.
+- **Every file at the same steps.** `Level` applies the steps to each audio file before it is handed on: the head,
+  a resume's head, `audio.m4a` and a live's files. The player can then switch between them mid-play without a jump.
+  The steps are kept in `<dir>/level.json`, so a quality restart's new files match the old ones.
+- **Off.** The app's setting sends `level` with `on: false`, and fetches then get `--no-level`. When there is no
+  `mtgain`, it fails, or the audio is not AAC-LC (or carries SBR), the files stay as they come. The fetch never fails
+  because of leveling.
+- **The QR log** shows what was done, for example `audio level: YouTube (format 140) -7.3 LKFS -> -9.0 dB (-6 steps,
+  target -16)` and `audio level: audio.m4a.part -6 steps, 10864/10864 frames (140 ms)`.
+
+Saved downloads keep the gain they were fetched with.
+
 ## Live broadcasts (0.1.15)
 
 A live broadcast's formats are HLS only, so the lookup asks for them again when the first one (HLS skipped) says
@@ -245,6 +273,7 @@ App → daemon (every `case` of `onLine` in `ytd.js`, no more, no fewer: `test_y
 | `{"cmd":"seek","ms":N}` | absolute; `setTime` + ytdec `seek N`. Ignored while a live broadcast plays (0.1.15) |
 | `{"cmd":"video","on":bool}` | ytdec `video 1/0` (audio unaffected) |
 | `{"cmd":"loop","on":bool}` | (0.5.5, cap `loop`) the app's Repeat, for this connection (a client replacing another mid-video keeps it for that video until it says `loop` again): at the audio's end the video plays again from 0 instead of `ended` (state stays `playing`, `time` goes back to 0). Nothing is fetched again but a stream's video window from 0: the lookup and the audio stay, and the car's audio connection is made again as a resume does |
+| `{"cmd":"level","on":bool}` | (0.1.18, cap `level`) the app's "Even out the volume" (on unless `on` is `false`), said after each hello and on a change; held until the app says otherwise (also over a new connection). Off: the next fetch (a play, a download) gets `--no-level` and its audio is as YouTube sends it. A playing video keeps the gain it started with; nothing is answered |
 | `{"cmd":"fill","on":bool}` | zoom while playing: ytdec again at the clock with `--fill` or without; the sound plays on; the same mode: nothing |
 | `{"cmd":"quality","quality":q}` | while playing, at another height (as `play`): the video fetched again from where it is (in the first 10 s too), paused if it was; the same height: nothing. A pause, resume, seek, stop or play sent during that restart is applied or cancels it |
 | `{"cmd":"stop"}` | STOP, disconnect, ytdec `quit` (SIGKILL after 1 s) |

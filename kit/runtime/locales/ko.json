@@ -293,6 +293,7 @@
   "Repeat on": "반복 재생: 켜짐",
   "Repeat off": "반복 재생: 꺼짐",
   "Repeat: play the video again when it ends": "반복 재생: 동영상이 끝나면 다시 재생",
+  "Even out the volume: every video about as loud (from the next video)": "음량 고르게: 동영상마다 비슷한 크기로 (다음 동영상부터)",
   "Comments": "댓글",
   "Remove key": "키 삭제",
   "Sign in to YouTube (in the menu) and Gemini sums up each video here, as in the YouTube app. Without an account: a free Gemini API key (aistudio.google.com/apikey) pasted on the Phone remote page.": "YouTube에 로그인하면(메뉴에서) YouTube 앱처럼 Gemini가 여기서 각 동영상을 요약합니다. 계정이 없으면: 무료 Gemini API 키(aistudio.google.com/apikey)를 휴대폰 리모컨 페이지에 붙여 넣으세요.",

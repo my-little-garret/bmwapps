@@ -1,10 +1,10 @@
 {
   "id": "driveview-d",
   "kind": "tool",
-  "version": "0.1.17",
+  "version": "0.1.18",
   "license": "GPL-3.0-or-later",
   "title": "MyTube service",
-  "description": "The car side of MyTube, an unofficial client for YouTube: yt-dlp (from its official release, run in mgu-python) fetches as the daemon's own internet uid; search and feeds on the car's own Node, thumbnails too or on Node.js 22 (jap-node22) when the car has it (never required); audio through the BMW MediaPlayer, video decoded by ytdec into the mgu-render video layer; TV device sign-in; controlled by the MyTube app over /run/driveview-d/ctl.sock",
+  "description": "The car side of MyTube, an unofficial client for YouTube: yt-dlp (from its official release, run in mgu-python) fetches as the daemon's own internet uid; search and feeds on the car's own Node, thumbnails too or on Node.js 22 (jap-node22) when the car has it (never required); audio through the BMW MediaPlayer, video decoded by ytdec into the mgu-render video layer; every video about as loud (mtgain, YouTube's loudness figures); TV device sign-in; controlled by the MyTube app over /run/driveview-d/ctl.sock",
   "requires": {
     "mgu-deploy": "0.7.0",
     "mgu-python": "1.0.2",
@@ -65,6 +65,11 @@
     {
       "path": "ytdec",
       "from": "prebuilt/ytdec",
+      "mode": "0755"
+    },
+    {
+      "path": "mtgain",
+      "from": "prebuilt/mtgain",
       "mode": "0755"
     },
     {
@@ -138,7 +143,8 @@
   ],
   "crashNames": [
     "ytdec",
-    "mytube-map"
+    "mytube-map",
+    "mtgain"
   ],
   "recmgr": [
     "driveview-d",

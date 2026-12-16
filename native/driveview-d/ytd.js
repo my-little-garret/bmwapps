@@ -27,13 +27,13 @@ const MEDIA_FILES = ['audio.m4a', 'index.bin', 'video.h264'];
 const VIDEO_DIR_MODE = 0o711;
 // thumb.rgba length -> [w, h]: 160x90 in caches from older proxies, 320x180 since 0.1.6
 const THUMB_SIZES = { 57600: [160, 90], 230400: [320, 180] };
-const VERSION = '0.1.17';   // component.json's (test_ytd.js checks): sent with a log report
+const VERSION = '0.1.18';   // component.json's (test_ytd.js checks): sent with a log report
 // the day this build was released (UTC), bumped with VERSION at each release (tools/release.py refuses one in the
 // future). A head unit clock before it is provably wrong: only then does TLS skip the certificate dates (certTime)
-const BUILT = '2026-12-14';
+const BUILT = '2026-12-16';
 // what `hello` says this build answers for real. The frozen names: health, related, hist (feed hist|liked), ytdlp,
 // remote, proxy, stream, download (library, download, remove, auto_download). A package adds its name here (through the integrator) once its command works
-const CAPS = ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'qrlog', 'warm'];
+const CAPS = ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'qrlog', 'warm', 'level'];
 const LANG_RE = /^[a-z]{2}$/, REGION_RE = /^[A-Z]{2}$/;   // hello's lang ("ru") and region ("RU")
 // the log relay (send_logs posts <REPORT_URL>/v1/report): the only place reports go. MGU_YT_REPORT_URL or opts.reportUrl override it
 const REPORT_URL = '';
@@ -1566,6 +1566,7 @@ function Daemon(o) {
     this.total = 0;
     this.stoppedAt = null;
     this.loop = false;     // `loop` (the app's Repeat): at the audio's end the video plays again from 0 (loopAgain), no `ended`
+    this.levelOff = false; // 0.1.18 `level` (the app's "Even out the volume", said after each hello): off -> fetches get --no-level
     this.lastTimeEv = 0;
     this.sawPlay = false;
     this.ticking = false;
@@ -1850,6 +1851,8 @@ Daemon.prototype.ytdlpCurrent = function () {
     const b = readFetchFile(path.join(this.ytdlpDir(), 'current.json'), (n) => n <= 4096);
     try { const c = b && JSON.parse(b.toString('utf8')); return c && typeof c === 'object' ? c : null; } catch (e) { return null; }
 };
+// 0.1.18: the fetcher evens out the volume (ytfetch.py Level) unless the app switched it off
+Daemon.prototype.levelArgs = function () { return this.levelOff ? ['--no-level'] : []; };
 Daemon.prototype.pyzArgs = function () {
     if (!this.ytdlpAuto()) return [];
     const dir = this.ytdlpDir(), cur = this.ytdlpCurrent();
@@ -2252,6 +2255,7 @@ Daemon.prototype.onLine = function (line) {
     case 'video': return this.setVideo(!!m.on);
     case 'fill': return this.setFill(!!m.on);
     case 'loop': this.loop = !!m.on; this.log('loop ' + (this.loop ? 'on' : 'off')); return undefined;
+    case 'level': if (this.levelOff !== (m.on === false)) this.log('level ' + (m.on === false ? 'off' : 'on')); this.levelOff = m.on === false; return undefined;   // 0.1.18
     case 'quality': return this.requality(m.quality);
     case 'auth': return this.account.start();
     case 'auth_status': return this.emit(this.account.status());
@@ -3064,7 +3068,7 @@ Daemon.prototype.pumpDownload = function () {
         mkdirp(dir);
         fs.chmodSync(dir, VIDEO_DIR_MODE);
         this.chownFetch(dir);
-        child = this.spawnJob(['fetch', '--cache-dir', this.ytc(), '--height', String(next.height || 720)].concat(this.avc1Only ? ['--avc1'] : [], this.pyzArgs(), ['--', id, dir]));
+        child = this.spawnJob(['fetch', '--cache-dir', this.ytc(), '--height', String(next.height || 720)].concat(this.avc1Only ? ['--avc1'] : [], this.levelArgs(), this.pyzArgs(), ['--', id, dir]));
     } catch (e) {
         return failed(e);
     }
@@ -3745,7 +3749,7 @@ Daemon.prototype.fetchVideo = function (id, dir, how, at) {
         // 0.1.17: the start's fetch on a spare that is ready, one still loading yt-dlp, or none (Python starts now)
         if (c.startup && !c.startup.phases.has('fetch_start')) this.log('startup fetch on ' + (!this.spare ? 'no spare' : this.spare.warm ? 'a ready spare' : 'a spare still loading'));
         this.markStartup(c.startup, 'fetch_start');
-        const child = this.spawnJob(['fetch', '--cache-dir', this.ytc(), '--height', String(this.cur.height || 720)].concat(this.avc1Only ? ['--avc1'] : [], info, sargs, this.pyzArgs(), ['--', id, dir]));
+        const child = this.spawnJob(['fetch', '--cache-dir', this.ytc(), '--height', String(this.cur.height || 720)].concat(this.avc1Only ? ['--avc1'] : [], info, sargs, this.levelArgs(), this.pyzArgs(), ['--', id, dir]));
         if (child.stdin) child.stdin.on('error', () => { /* it ended: close says */ });
         this.fetcher = child;
         this.preparing = id;

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Packs dist/driveview-d@<version>.tgz: ytdlp.pyz from the pinned yt-dlp release (tools/build_pyz.sh),
-# the jpeg-js decoder (tools/vendor_jpeg.sh, if missing), the tests, ytdec, then the MGU Store's packer.
+# the jpeg-js decoder (tools/vendor_jpeg.sh, if missing), the tests, ytdec, mtgain (../mtgain), then the MGU Store's packer.
 # Usage: MGU_STORE=<a clone of the MGU Store> ./build.sh [path/to/ytdec]   (default ../ytdec/build/target/ytdec)
 # Needs curl, openssl, shasum or sha256sum, Node 8+ (the car runs Node 8; Node.js 22 only when the owner installed jap-node22, never required), Python 3.12 (PYTHON=...), ffmpeg for the fetcher tests.
 set -eu
@@ -20,6 +20,9 @@ node "$here/test/test_proxy.js" >/dev/null
 "$py" -I "$here/test/test_proxy.py"
 cp "$ytdec" "$here/build/ytdec"
 strip --strip-debug -o "$here/prebuilt/ytdec" "$here/build/ytdec"
+# 0.1.18: mtgain (the volume leveling), static x86-64 from ../mtgain (make target), tested there with ffmpeg
+make -s -C "$here/../mtgain" test target
+strip --strip-debug -o "$here/prebuilt/mtgain" "$here/../mtgain/build/target/mtgain"
 cp "$here/build/ytdlp.pyz" "$here/prebuilt/"
 cp "$here/../../LICENSE" "$here/../../THIRD_PARTY_LICENSES" "$here/"
 cp "$here/../../kit/tools/oapgen/gen.js" "$here/oapgen.js"

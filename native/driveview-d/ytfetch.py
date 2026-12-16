@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """driveview-d on-car fetcher: yt-dlp (from ytdlp.pyz) + streaming fMP4 -> Annex-B and WebM -> VP9 frames, MGYI demuxers.
 
-  ytfetch.py fetch <id> <dir> --cache-dir <d> [--height 720] [--avc1] [--node P] [--lease P] [--pyz P]
+  ytfetch.py fetch <id> <dir> --cache-dir <d> [--height 720] [--avc1] [--no-level] [--node P] [--lease P] [--pyz P]
   (--node: a JS runtime for yt-dlp's challenge solver; none by default: MyTube needs no Node 22, see PLAYER_CLIENTS)
   ytfetch.py extract <id> <info.json> --cache-dir <d> [...]
   ytfetch.py serve --cache-dir <d> [...]
@@ -10,7 +10,8 @@
   ytfetch.py update --cache-dir <d> [--lease P] [--pyz P] [--releases URL]
   --no-cert-time (any command): TLS skips only the certificates' validity dates (the head unit's clock is wrong)
 
-fetch writes <dir>/meta.json, audio.m4a, video.h264 (+ .part while running) and index.bin, and prints
+fetch writes <dir>/meta.json, audio.m4a, video.h264 (+ .part while running), index.bin and level.json (0.1.18: the
+gain every audio file got, see Level; --no-level: none), and prints
 one JSON event per line on stdout: meta, audio, audio_head, audio_ready, video, done | error (then exit 1).
 audio_head {ms, bytes}: <dir>/audio.head.m4a is a complete MP4 of the audio's first ms, before audio.m4a.
 audio_head {ms, bytes, from} (0.1.17, --start-ms 15 s or more in): its audio is real only from `from` to ms, silent
@@ -1639,6 +1640,7 @@ def load_ytdlp(pyz, cache_dir):
     except ImportError:
         pass
     no_captions(yt_dlp)
+    keep_loudness(yt_dlp)
     cert_time_hook(yt_dlp)
     return yt_dlp
 
@@ -1667,6 +1669,46 @@ def no_captions(yt_dlp):
                 pr.pop('captions', None)
         return r
     initial_extract._no_captions = True
+    ie._initial_extract = initial_extract
+
+
+LOUDNESS = {}   # video id -> what its player responses said of its loudness (keep_loudness), for extract()
+
+
+def keep_loudness(yt_dlp):
+    """0.1.18: YouTube measures every video's loudness and its player responses say it (playerConfig.audioConfig:
+    trackAbsoluteLoudnessLkfs, loudnessTargetLkfs; each adaptive audio format's loudnessDb against that target), but
+    yt-dlp drops it: kept here per video id for extract(), which puts it in the info as LOUD_KEY. A yt-dlp whose
+    internals moved: nothing kept (level_lkfs: the fetch measures the audio itself)."""
+    ie = getattr(getattr(getattr(yt_dlp.extractor, 'youtube', None), '_video', None), 'YoutubeIE', None)
+    orig = getattr(ie, '_initial_extract', None)
+    if orig is None or getattr(orig, '_keep_loudness', False):
+        return
+
+    def initial_extract(self, *args, **kw):
+        r = orig(self, *args, **kw)
+        try:
+            for pr in (r[4] if isinstance(r, tuple) and len(r) > 4 and isinstance(r[4], list) else []):
+                vid = ((pr or {}).get('videoDetails') or {}).get('videoId')
+                if not isinstance(vid, str):
+                    continue
+                ac = (pr.get('playerConfig') or {}).get('audioConfig') or {}
+                k = LOUDNESS.setdefault(vid, {'track': None, 'target': None, 'fmts': []})
+                for key, src in (('track', 'trackAbsoluteLoudnessLkfs'), ('target', 'loudnessTargetLkfs')):
+                    if k[key] is None and isinstance(ac.get(src), (int, float)):
+                        k[key] = float(ac[src])
+                for f in (pr.get('streamingData') or {}).get('adaptiveFormats') or []:
+                    if isinstance(f, dict) and isinstance(f.get('loudnessDb'), (int, float)) and 'audio' in str(f.get('mimeType')):
+                        e = [str(f.get('itag')), bool(f.get('isDrc')), str((f.get('audioTrack') or {}).get('id') or ''),
+                             round(float(f['loudnessDb']), 2)]
+                        if e not in k['fmts']:
+                            k['fmts'].append(e)
+        except Exception:  # noqa: BLE001 - never the extraction's failure
+            pass
+        return r
+    initial_extract._keep_loudness = True
+    for n in ('_no_captions',):
+        setattr(initial_extract, n, getattr(orig, n, False))
     ie._initial_extract = initial_extract
 
 
@@ -1719,6 +1761,8 @@ def extract(yt_dlp, a, url, hop=True):
             steps.append('redirect')
             info = extract(yt_dlp, a, to, hop=False)
             info['original_url'] = url   # the asked video: load_info matches the prefetch on it
+        elif isinstance(info, dict) and LOUDNESS.get(info.get('id')):
+            info[LEVEL_KEY] = LOUDNESS[info['id']]   # 0.1.18 (keep_loudness): through the prefetch's file too
         return info
     finally:
         if hop:
@@ -1837,6 +1881,122 @@ RESUME_HEAD_MAX_MS = 90000
 RESUME_TRIES = 4              # requests for its fragments at most (each one's rate may ask for more)
 
 
+# 0.1.18, the volume evened out between videos (2026-12-16: at the same car volume one video loud, the next quiet;
+# YouTube's own figures 2026-12-16: PSY -7.3 LKFS, a YTN report -24.5). Every audio file a fetch writes (the head,
+# audio.m4a, a live's files) is moved by whole AAC global_gain steps (mtgain: in place, no re-encoding) toward
+# LEVEL_TARGET before it is handed on, all of a fetch's files by the same steps. The loudness is YouTube's (its player
+# responses, keep_loudness), else the first file's own (mtgain --measure: a live, a yt-dlp that changed). Louder ones
+# come down as far as needed; quieter ones go up at most LEVEL_UP_STEPS: they have the headroom (YTN -24.5 LKFS, peak
+# -4.4 dBFS: +6 dB clips 0.0014 % of its samples, +9 dB 0.019 %), the louder ones would clip. --no-level: as they come.
+LEVEL_KEY = 'mytube_loudness'                     # extract()'s, in the info (and the prefetch's file)
+LEVEL_TARGET = -16.0                              # LKFS
+LEVEL_STEP_DB = 1.5051499783199                  # one global_gain step: 20 log10(2^(1/4)) dB (no math module needed)
+LEVEL_UP_STEPS, LEVEL_DOWN_STEPS = 4, 16          # +6.0 dB, -24.1 dB at most
+LEVEL_TIMEOUT_S = 60
+# the package installs prebuilt/mtgain as mtgain next to this file; a source tree has only prebuilt/ (its tests)
+MTGAIN = next((p for p in (os.path.join(os.path.dirname(os.path.abspath(__file__)), *n) for n in (('mtgain',), ('prebuilt', 'mtgain')))
+               if os.path.isfile(p)), os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mtgain'))
+
+
+def level_lkfs(info, f):
+    """(LKFS, where from) YouTube measured for the audio format f (yt-dlp's), or (None, why)"""
+    k = info.get(LEVEL_KEY) if isinstance(info, dict) else None
+    if not isinstance(k, dict):
+        return None, 'none from YouTube'
+    target = k['target'] if isinstance(k.get('target'), (int, float)) else -14.0
+    fid = str((f or {}).get('format_id') or '')
+    itag, drc, lang = fid.split('-')[0], fid.endswith('-drc'), str((f or {}).get('language') or '')
+    c = [e for e in k.get('fmts') or [] if isinstance(e, list) and len(e) == 4 and e[0] == itag and bool(e[1]) == drc
+         and isinstance(e[3], (int, float))]
+    if len(c) > 1 and lang:   # the same format in several languages: the one yt-dlp picked
+        c = [e for e in c if str(e[2]).split('.')[0] == lang.split('-')[0]] or c
+    if c and len({e[3] for e in c}) == 1:
+        return round(target + c[0][3], 2), f'format {fid}'
+    if isinstance(k.get('track'), (int, float)):
+        return float(k['track']), 'the video'
+    return None, 'none from YouTube'
+
+
+def level_steps(lkfs):
+    return max(-LEVEL_DOWN_STEPS, min(LEVEL_UP_STEPS, round((LEVEL_TARGET - lkfs) / LEVEL_STEP_DB)))
+
+
+class Level:
+    """One fetch's leveling: decided once (decide: YouTube's figure; else apply measures the first file), then every
+    file at those steps. Kept in <dir>/level.json, so a later fetch into the same folder (a quality restart: its new
+    head and audio.m4a replace the old ones mid-play) plays at the same gain."""
+
+    def __init__(self, a):
+        self.lock = threading.Lock()
+        self.steps = self.lkfs = None
+        self.how = 'pending'
+        self.tool = MTGAIN
+        self.path = os.path.join(a.dir, 'level.json') if getattr(a, 'dir', None) else None
+        if getattr(a, 'no_level', False):
+            self.steps, self.how = 0, 'off'
+            return
+        try:
+            with open(self.path) as f:
+                j = json.load(f)
+            if isinstance(j.get('steps'), int):
+                self.steps, self.lkfs, self.how = j['steps'], j.get('lkfs'), str(j.get('how')) + ', this folder\'s'
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+
+    def _set(self, steps, lkfs, how):
+        self.steps, self.lkfs, self.how = steps, lkfs, how
+        print(f"audio level: {how}{'' if lkfs is None else f' {lkfs:.1f} LKFS'} -> {steps * LEVEL_STEP_DB:+.1f} dB "
+              f"({steps:+d} steps, target {LEVEL_TARGET:.0f})", file=sys.stderr, flush=True)
+        if self.path:
+            try:
+                with open(self.path + '.tmp', 'w') as f:
+                    json.dump({'steps': steps, 'lkfs': lkfs, 'how': how}, f)
+                os.replace(self.path + '.tmp', self.path)
+            except OSError:
+                pass
+
+    def decide(self, info, f):
+        """YouTube's figure for the format the audio comes as, if it gave one (else the first file is measured)"""
+        with self.lock:
+            if self.steps is not None:
+                return
+            lkfs, how = level_lkfs(info, f)
+            if lkfs is not None:
+                self._set(level_steps(lkfs), lkfs, f'YouTube ({how})')
+            else:
+                self.how = how
+
+    def _run(self, args):
+        """mtgain's JSON line, or None (no tool, it failed to run)"""
+        try:
+            r = subprocess.run([self.tool] + args, capture_output=True, text=True, timeout=LEVEL_TIMEOUT_S)
+            return json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else None
+        except (OSError, ValueError, subprocess.SubprocessError, IndexError):
+            return None
+
+    def apply(self, path):
+        """path (a complete plain MP4, not handed on yet) at the fetch's steps; never fails the fetch"""
+        with self.lock:
+            if self.steps is None:
+                if not os.access(self.tool, os.X_OK):
+                    self._set(0, None, 'no mtgain')
+                    return
+                r = self._run(['--measure', path])
+                if r and isinstance(r.get('lkfs'), (int, float)):
+                    self._set(level_steps(r['lkfs']), float(r['lkfs']), f'measured ({self.how})')
+                else:
+                    self._set(0, None, f"not measured: {(r or {}).get('error') or 'mtgain failed'}")
+            if not self.steps:
+                return
+            t = time.monotonic()
+            r = self._run(['--gain', str(self.steps), path])
+            ok = r is not None and not r.get('error')
+            print(f"audio level: {os.path.basename(path)} {self.steps:+d} steps, "
+                  + (f"{r.get('changed')}/{r.get('frames')} frames" + (f", {r.get('clamped')} clamped" if r.get('clamped') else '')
+                     + (f", {r.get('bad')} unreadable" if r.get('bad') else '') if ok else f"left as it is: {(r or {}).get('error') or 'mtgain failed'}")
+                  + f' ({round((time.monotonic() - t) * 1000)} ms)', file=sys.stderr, flush=True)
+
+
 def lead_m4a(dst, ts, stsd, sil, lead, frames, durs, udta=b''):
     """A plain MP4 of silent frames (sil, one AAC frame of silence) lasting `lead` ticks, then `frames` (their durs):
     (bytes, end ms, from ms). The silence's frames last as long as the first real one; a remainder is one more, first."""
@@ -1913,10 +2073,11 @@ def resume_head(f, total, start_ms, dst, udta=b'', src=None):
             src.close()
 
 
-def audio_ranged(a, ya, info, meta, udta=lambda: b'', hold=None):
+def audio_ranged(a, ya, info, meta, udta=lambda: b'', hold=None, level=None):
     """The audio format yt-dlp picks, fetched with ranged_get; audio.head.m4a + audio_head once the prefix
     covers max(HEAD_MIN_MS, 1.5x the rest's estimated time). None when the format is not plain https with a size.
     udta(): the tags for the head (as far as known when it is written). hold: ranged_get's (the video's start).
+    level (a Level): decided from the format picked, applied to each head before it is handed on.
     The head still covers the rest's estimated time 1.5x: held HOLD_S at most, the rest comes in time (20 s covers an
     estimate under 8 s plus the hold; above that, its half is more than the hold)."""
     f = ya.process_ie_result(copy.deepcopy(info), download=False)
@@ -1924,6 +2085,8 @@ def audio_ranged(a, ya, info, meta, udta=lambda: b'', hold=None):
     total = f.get('filesize')
     print(f"audio format {f.get('format_id')} {f.get('acodec')} {f.get('asr')} Hz {f.get('audio_channels')} ch "
           f"{total} B {f.get('protocol')}", file=sys.stderr, flush=True)  # ITEM_UNPLAYABLE: which stream the player got
+    if level:
+        level.decide(info, f)
     if f.get('protocol') not in ('https', 'http') or not total or not f.get('url'):
         return None
     src = os.path.join(a.dir, 'audio.src.m4a')
@@ -1954,6 +2117,8 @@ def audio_ranged(a, ya, info, meta, udta=lambda: b'', hold=None):
             gate.set()
             return
         if r[1] >= min(need, dur_ms or need):
+            if level:
+                level.apply(head_part)
             os.replace(head_part, head)
             st['head'] = r[1]
             gate.set()
@@ -1985,6 +2150,8 @@ def audio_ranged(a, ya, info, meta, udta=lambda: b'', hold=None):
             print(f'resume head: {e}', file=sys.stderr, flush=True)
             r = None
         if r:
+            if level:
+                level.apply(head_part)
             os.replace(head_part, head)
             st['head'] = r[1]
             gate.set()
@@ -2827,7 +2994,7 @@ class LiveAudio:
         return live_m4a(dst, self.rate, self.channels, self.asc(), s, self.frames[s - self.lo:], udta)
 
 
-def fetch_live(a, yt_dlp, url, info, meta, udta):
+def fetch_live(a, yt_dlp, url, info, meta, udta, level=None):
     """A live broadcast (see above): the video window and the chain of audio files, until the broadcast ends."""
     fv, fa = live_formats(info, a.height)
     ahead, behind = a.stream
@@ -2949,6 +3116,8 @@ def fetch_live(a, yt_dlp, url, info, meta, udta):
         name = f'audio.live.{n_file}.m4a'
         back = la.idx(max(0, w.play - LIVE_BACK_MS)) if n_file else 0
         size, ms = la.write(os.path.join(a.dir, name), back, udta())
+        if level:   # (YouTube gives no loudness for a live: the first file, its first minute or so, is measured)
+            level.apply(os.path.join(a.dir, name))
         for old in range(max(0, n_file - 4), n_file - 1):   # (the one before stays: the player may still be on it)
             try:
                 os.remove(os.path.join(a.dir, f'audio.live.{old}.m4a'))
@@ -3061,8 +3230,9 @@ def fetch(a):
     def udta():
         return tags_udta(meta['title'], meta['channel'], art['cover'])
 
+    level = Level(a)   # 0.1.18: the volume evened out (--no-level: off)
     if live:
-        return fetch_live(a, yt_dlp, url, info, meta, udta)
+        return fetch_live(a, yt_dlp, url, info, meta, udta, level)
 
     # 0.1.16: streaming, the audio's other connections wait for the video's start (fetch_stream sets it; no plan: at once)
     vstart = threading.Event() if a.stream else None
@@ -3071,15 +3241,17 @@ def fetch(a):
         try:
             src = None
             try:
-                src = audio_ranged(a, ya, info, meta, udta, hold=vstart)
+                src = audio_ranged(a, ya, info, meta, udta, hold=vstart, level=level)
             except Exception as e:  # noqa: BLE001 - yt-dlp's own download, as before 0.2.1
                 print(f'ranged audio failed, yt-dlp downloads it: {e}', file=sys.stderr, flush=True)
             if src is None:
                 r = ya.process_ie_result(copy.deepcopy(info), download=True)
                 src = r['requested_downloads'][0]['filepath']
+                level.decide(info, r['requested_downloads'][0])
             part = os.path.join(a.dir, 'audio.m4a.part')
             tc.join(timeout=5)
             n, _ = flatten_m4a(src, part, udta=udta())
+            level.apply(part)
             os.replace(part, os.path.join(a.dir, 'audio.m4a'))
             os.remove(src)
             done_a['ok'] = True
@@ -3585,6 +3757,7 @@ def main(argv=None):
     ap.add_argument('--budget', type=int, default=0, help='bytes of RAM the stream may plan for (0: the tmpfs free)')
     ap.add_argument('--start-ms', type=int, default=0, help='--stream: from the fragment holding this point')
     ap.add_argument('--video-only', action='store_true', help='--stream: the audio is there already (a restart)')
+    ap.add_argument('--no-level', action='store_true', help='fetch: the audio as it comes (0.1.18: else evened out, see Level)')
     a = ap.parse_args(argv)
     if (a.start_ms or a.video_only or a.video_dir) and not a.stream:
         fail('--start-ms, --video-only and --video-dir go with --stream')

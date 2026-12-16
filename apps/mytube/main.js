@@ -271,7 +271,12 @@ mgu.run({
         model.ytdlpAuto = settings.get('ytdlp_auto') !== false;
         const proxySwitch = followStoreProxy(settings, model);   // the MGU Store's proxy for MyTube too (the address is the Store's)
         model.autoDl = Number(settings.get('auto_download')) || 0;   // (0.6.0) new Subscriptions videos kept on the car, on Wi-Fi
-        settings.onChange((key, value) => { if (key === 'ytdlp_auto') model.setYtdlpAuto(value !== false); proxySwitch(key, value); if (key === 'auto_download') model.setAutoDl(value); });
+        settings.onChange((key, value) => {
+            if (key === 'ytdlp_auto') model.setYtdlpAuto(value !== false);
+            proxySwitch(key, value);
+            if (key === 'auto_download') model.setAutoDl(value);
+            if (key === 'even_volume') model.level(value !== false);   // 0.1.23: the next video's audio (a playing one keeps its own)
+        });
         let mode = 'home', browse = 'home', dirty = true;   // browse: the list the player goes back to
         // the page's loop (ctx.loop, end of run): input that comes through signals, not the kit, kicks it
         let viewLoop = null;
@@ -309,6 +314,7 @@ mgu.run({
         ctl.on('msg', (m) => {
             model.onMsg(m);
             if (m.ev === 'hello') model.loop(repeatOn());   // Repeat holds per connection on the service: said again on each hello
+            if (m.ev === 'hello') model.level(settings.get('even_volume') !== false);   // 0.1.23: said on each hello too
             if (m.ev === 'hello' && mode === browse) model.warm();   // 0.1.22: the app (back) on a list
             if (remote) remote.onMsg(m);
             if (m.ev === 'error') log.warn('driveview-d: ' + m.msg);

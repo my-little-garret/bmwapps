@@ -861,6 +861,32 @@ async function main() {
         await c.waitFor((x) => x.ev === 'state' && x.state === 'idle');
     });
 
+    // 0.1.18: the fetcher evens out the volume unless the app says level off (its setting, said after each hello)
+    await t('level: off -> the fetch gets --no-level (before its --); on again -> none; held over a new connection', async () => {
+        assert.deepStrictEqual(d.levelArgs(), [], 'on unless switched off (an app that never says)');
+        fs.writeFileSync(ctl, ''); setMode('ok');
+        c.send({ cmd: 'level', on: false });
+        await waitUntil(() => d.levelOff === true);
+        const old = c;
+        c = await client(d.opts.sock);
+        await waitUntil(() => old.destroyed);
+        assert.strictEqual(d.levelOff, true, 'kept until the app says otherwise (it does after hello)');
+        try {
+            await fetchPlay('FFFFFFFFFF7');
+            const argv = fetchLog().argv;
+            assert.ok(argv.indexOf('--no-level') > 0 && argv.indexOf('--no-level') < argv.indexOf('--'), argv.join(' '));
+        } finally {
+            c.send({ cmd: 'stop' });
+            await c.waitFor((x) => x.ev === 'state' && x.state === 'idle');
+        }
+        c.send({ cmd: 'level', on: true });
+        await waitUntil(() => d.levelOff === false);
+        assert.deepStrictEqual(d.levelArgs(), []);
+        c.send({ cmd: 'level' });   // (anything but on: false is on)
+        await sleep(100);
+        assert.strictEqual(d.levelOff, false);
+    });
+
     // 0.1.16: less fetched before the start, and the decoder starts while the audio connects
     await t('startup: playing at 4 s of video (the default since 0.1.16, was 6 s); the decoder launched before the player gets the audio file, once', async () => {
         assert.strictEqual(new Daemon({}).opts.startVideoMs, 4000);
@@ -2991,8 +3017,8 @@ async function main() {
     });
 
     await t('hello: service version and caps; lang / region kept for the connection; a bad one dropped, never refused', async () => {
-        const FROZEN = ['health', 'related', 'hist', 'ytdlp', 'remote', 'proxy', 'stream', 'download', 'loop', 'comments', 'summary', 'ask', 'qrlog', 'warm'];
-        assert.deepStrictEqual(CAPS, ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'qrlog', 'warm'], 'what of the protocol answers for real (WP1: related, hist; WP4: health; WP9: remote; WP6: ytdlp; 0.5.0: download; 0.5.3: proxy, store or off; 0.5.8: loop; 0.5.9: comments, summary, ask; MyTube 0.1.5: qrlog; service 0.1.17: warm)');
+        const FROZEN = ['health', 'related', 'hist', 'ytdlp', 'remote', 'proxy', 'stream', 'download', 'loop', 'comments', 'summary', 'ask', 'qrlog', 'warm', 'level'];
+        assert.deepStrictEqual(CAPS, ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'qrlog', 'warm', 'level'], 'what of the protocol answers for real (WP1: related, hist; WP4: health; WP9: remote; WP6: ytdlp; 0.5.0: download; 0.5.3: proxy, store or off; 0.5.8: loop; 0.5.9: comments, summary, ask; MyTube 0.1.5: qrlog; service 0.1.17: warm; 0.1.18: level)');
         assert.ok(CAPS.every((x) => FROZEN.indexOf(x) >= 0), 'caps only from the frozen names');
         c.clear();
         c.send({ cmd: 'hello', app: '0.4.0', lang: 'ru', region: 'RU' });
