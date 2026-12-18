@@ -12,6 +12,7 @@
  *                         prefetch{id}: the stream lookup ahead (the controller resting on a tile, a finger down on one);
  *                         warm (cap warm, 0.1.22): a list shows, the account's History read ahead
  *                         level{on} (cap level, 0.1.23): "Even out the volume", after each hello and on a change
+ *                         rect{rect} (cap rect, 0.1.24): the picture's size while playing (the split screen switched on the player)
  *                         comments{id} (cap comments), summary{id} (cap summary), gemini_key{key:null}: the Gemini key removed
  *                         library, download{id,meta,quality}, remove{id}, auto_download{max} (cap download)
  *          Daemon -> app: (a played video is deleted from the car once stopped; a download stays until removed and
@@ -477,6 +478,8 @@ class Model {
     quality(q) { return this.active() ? this.send({ cmd: 'quality', quality: q }) : false; }
     /** fill (crop to the screen) or fit (the whole picture) for the playing video */
     fill(on) { return this.active() ? this.send({ cmd: 'fill', on: !!on }) : false; }
+    /** 0.1.24: the playing video's picture at this size ("WxH": the split screen switched while playing; service 0.1.19) */
+    rect(r) { return this.active() && this.can('rect') ? this.send({ cmd: 'rect', rect: r }) : false; }
     /** the "Use the MGU Store's proxy" switch: kept for the next connect, told now when connected */
     setStoreProxy(on) { this.storeProxy = !!on; return this.connected && this.can('proxy') ? this.send({ cmd: 'proxy', mode: this.storeProxy ? 'store' : 'off' }) : false; }
     /** the yt-dlp updates setting: kept for the next connect, told now when connected */

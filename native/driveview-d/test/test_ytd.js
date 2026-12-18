@@ -2180,6 +2180,30 @@ async function main() {
         await c.waitFor((x) => x.ev === 'state' && x.state === 'idle');
     });
 
+    await t('(0.1.19) rect while playing: ytdec again with that size at the clock, mode kept; same or out of form: nothing', async () => {
+        await sleep(300); fs.writeFileSync(ytlog, ''); setMode('ok');
+        await playing();
+        await waitUntil(() => ytdecLines().some((l) => / argv /.test(l)));
+        tick(4000);
+        c.send({ cmd: 'rect', rect: '640x720' });
+        await waitUntil(() => ytdecLines().filter((l) => / argv /.test(l)).length === 2);
+        const argv = ytdecLines().filter((l) => / argv /.test(l));
+        assert.ok(/--rect 1280x720 /.test(argv[0]) && /--rect 640x720 /.test(argv[1]), argv.join('\n'));
+        assert.strictEqual(/--fill/.test(argv[0]), /--fill/.test(argv[1]), 'the zoom mode kept');
+        await waitUntil(() => ytdecLines().filter((l) => / in seek /.test(l)).length > 0);
+        assert.ok(ytdecLines().some((l) => / in seek 40\d\d$/.test(l)), 'at the clock');
+        for (const r of ['640x720', '640x72000', 'big', 7, undefined]) c.send({ cmd: 'rect', rect: r });
+        await sleep(300);
+        assert.strictEqual(ytdecLines().filter((l) => / argv /.test(l)).length, 2, 'the same size or out of form: no restart');
+        assert.ok(!c.evs.some((x) => x.ev === 'error'));
+        assert.ok(!c.evs.some((x) => x.ev === 'state' && x.state === 'preparing' && c.evs.indexOf(x) > c.evs.findIndex((y) => y.state === 'playing')), 'the sound plays on (no new fetch)');
+        c.send({ cmd: 'stop' });
+        await c.waitFor((x) => x.ev === 'state' && x.state === 'idle');
+        c.send({ cmd: 'rect', rect: '1280x720' });   // nothing playing: nothing
+        await sleep(200);
+        assert.strictEqual(ytdecLines().filter((l) => / argv /.test(l)).length, 2);
+    });
+
     await t('quality while playing: fetched again at that height; same height: nothing', async () => {
         fs.writeFileSync(ctl, ''); setMode('ok');
         const id = 'FFFFFFFFFF7';
@@ -3017,8 +3041,8 @@ async function main() {
     });
 
     await t('hello: service version and caps; lang / region kept for the connection; a bad one dropped, never refused', async () => {
-        const FROZEN = ['health', 'related', 'hist', 'ytdlp', 'remote', 'proxy', 'stream', 'download', 'loop', 'comments', 'summary', 'ask', 'qrlog', 'warm', 'level'];
-        assert.deepStrictEqual(CAPS, ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'qrlog', 'warm', 'level'], 'what of the protocol answers for real (WP1: related, hist; WP4: health; WP9: remote; WP6: ytdlp; 0.5.0: download; 0.5.3: proxy, store or off; 0.5.8: loop; 0.5.9: comments, summary, ask; MyTube 0.1.5: qrlog; service 0.1.17: warm; 0.1.18: level)');
+        const FROZEN = ['health', 'related', 'hist', 'ytdlp', 'remote', 'proxy', 'stream', 'download', 'loop', 'comments', 'summary', 'ask', 'qrlog', 'warm', 'level', 'rect'];
+        assert.deepStrictEqual(CAPS, ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'qrlog', 'warm', 'level', 'rect'], 'what of the protocol answers for real (WP1: related, hist; WP4: health; WP9: remote; WP6: ytdlp; 0.5.0: download; 0.5.3: proxy, store or off; 0.5.8: loop; 0.5.9: comments, summary, ask; MyTube 0.1.5: qrlog; service 0.1.17: warm; 0.1.18: level; 0.1.19: rect)');
         assert.ok(CAPS.every((x) => FROZEN.indexOf(x) >= 0), 'caps only from the frozen names');
         c.clear();
         c.send({ cmd: 'hello', app: '0.4.0', lang: 'ru', region: 'RU' });

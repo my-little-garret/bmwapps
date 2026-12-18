@@ -828,6 +828,68 @@ async function appFrames() {
         const playTarget = () => disp.pageTargets.find(t => t.key === 'ov:play');
         assert(playTarget().x * pl.scale + pl.ox >= half, 'map-left: controls stay on the movie side');
         assert.strictEqual(d.cmds('hello').slice(-1)[0].splitMap, true);
+        { // (0.1.24) the split screen switched on the player: the whole screen | map left | map right in the top row, a press
+          // the setting itself (the receiver, the map); the picture's size follows while playing (service 0.1.19 cap rect)
+            const lay = (side) => disp.pageTargets.find((t) => t.key === 'ov:lay:' + side);
+            const awake = async () => {   // the overlay hidden (4 s after a tap): every key covers the video, a press shows it
+                const p0 = disp.pageTargets.find((t) => t.key === 'ov:play');
+                if (p0 && p0.w > 300) { p0.run(); await sleep(50); await hu.loopFn(); }
+            };
+            await awake();
+            const sx = (t) => t.x * pl.scale + pl.ox, ev2 = (v) => Math.min(2048, Math.max(16, Math.round(v / 2) * 2));
+            const FULL = ev2(pl.w) + 'x' + ev2(pl.h), HALF = ev2(pl.w / 2) + 'x' + ev2(pl.h), rects = () => d.cmds('rect').map((x) => x.rect);
+            ['off', 'map-left', 'map-right'].forEach((side) => assert.ok(lay(side) && sx(lay(side)) >= half, side + ': on the movie side: ' + keys()));
+            assert.ok(lay('off').x + lay('off').w <= lay('map-left').x && lay('map-left').x + lay('map-left').w <= lay('map-right').x, 'whole | map left | map right');
+            const qr = disp.pageTargets.find((t) => t.key === 'ov:qr');
+            assert.ok(lay('map-right').x + lay('map-right').w <= qr.x && lay('off').y < qr.y + qr.h && qr.y < lay('off').y + lay('off').h, 'in the top row, left of On phone');
+            assert.deepStrictEqual(rects(), [], 'no cap rect: no size said');
+            const loops = d.cmds('loop').length;
+            d.send({ ev: 'hello', service: '0.1.19', caps: ['loop', 'rect'] });
+            await until(() => d.cmds('loop').length > loops, 2000, 'hello again');
+            d.send({ ev: 'state', state: 'playing', id: 'aaa', title: 'Song' });   // played at the whole screen's size before the split
+            await until(() => rects().length === 1, 2000, 'a state: the size said');
+            assert.deepStrictEqual(rects(), [HALF], 'the half');
+            d.send({ ev: 'state', state: 'paused', id: 'aaa', title: 'Song' });
+            await until(() => rects().length === 2, 2000, 'said again on a state (the same size: nothing to the service)');
+            assert.deepStrictEqual(rects(), [HALF, HALF]);
+            d.send({ ev: 'state', state: 'playing', id: 'aaa', title: 'Song' });
+            await until(() => rects().length === 3, 2000, 'playing again');
+            await hu.loopFn();
+            await awake();
+            lay('off').run();
+            await sleep(300); await hu.loopFn();
+            assert.strictEqual(hu.ctx.settings.get('screen_split'), 'off', 'a press is the setting');
+            assert.deepStrictEqual(frame().vrect, [0, 0, pl.w, pl.h], 'the whole screen');
+            assert.strictEqual(frame().mapRect, null, 'no map');
+            assert.strictEqual(d.cmds('hello').slice(-1)[0].splitMap, false, 'the receiver stops');
+            await until(() => rects().length === 4, 2000, 'the whole size');
+            assert.strictEqual(rects()[3], FULL);
+            await awake();
+            ['off', 'map-left', 'map-right'].forEach((side) => assert.ok(lay(side), side + ' still offered on the whole screen: ' + keys()));
+            await awake();
+            lay('map-right').run();
+            await sleep(300); await hu.loopFn();
+            assert.strictEqual(hu.ctx.settings.get('screen_split'), 'map-right');
+            assert.deepStrictEqual(frame().vrect, [0, 0, half, pl.h], 'the video left');
+            assert.deepStrictEqual(frame().mapRect, [half, 0, pl.w - half, pl.h], 'the map right');
+            assert.strictEqual(d.cmds('hello').slice(-1)[0].splitMap, true, 'the receiver again');
+            await until(() => rects().length === 5, 2000, 'the half again');
+            assert.strictEqual(rects()[4], HALF);
+            await awake();
+            assert.ok(sx(lay('map-right')) + lay('map-right').w * pl.scale <= half, 'the buttons follow the video to the left');
+            const n = d.got.length;
+            await awake();
+            lay('map-left').run();
+            await sleep(300); await hu.loopFn();
+            assert.strictEqual(hu.ctx.settings.get('screen_split'), 'map-left');
+            assert.deepStrictEqual(frame().mapRect, [0, 0, half, pl.h], 'the map left');
+            assert.deepStrictEqual(frame().vrect, [half, 0, pl.w - half, pl.h], 'the video right');
+            await awake();
+            lay('map-left').run();   // the one on: nothing
+            await sleep(300); await hu.loopFn();
+            assert.deepStrictEqual(d.got.slice(n).filter((m) => m.cmd === 'rect' || m.cmd === 'hello'), [], 'left <-> right: the same size and receiver, nothing said');
+            console.log('ok   (0.1.24) split screen switched on the player: whole | map left | map right, the setting, the receiver and the picture\'s size follow');
+        }
         hu.ctx.settings.set('screen_split', 'map-right');
         await sleep(300); await hu.loopFn();
         assert.deepStrictEqual(frame().mapRect, [half, 0, pl.w - half, pl.h]);

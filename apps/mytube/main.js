@@ -256,6 +256,9 @@ mgu.run({
             const side = settings.get('screen_split');
             return side === 'map-left' || side === 'map-right' ? side : null;
         };
+        // 0.1.24: the split screen's three layouts (the setting's values), switched on the player too (drawFull's top row)
+        const LAYOUTS = ['off', 'map-left', 'map-right'];
+        const layoutNow = () => (LAYOUTS.indexOf(settings.get('screen_split')) >= 0 ? settings.get('screen_split') : 'off');
         const hello = () => Object.assign({ app: APP_VERSION, splitMap: !!splitLayout() }, helloLang(getLanguage(), ctx.hmiLanguage && ctx.hmiLanguage(),
             settings.get('language') === 'auto'));
         let helloSent = JSON.stringify(hello());
@@ -319,6 +322,7 @@ mgu.run({
             if (remote) remote.onMsg(m);
             if (m.ev === 'error') log.warn('driveview-d: ' + m.msg);
             if (m.ev === 'state') log.info('driveview-d: ' + m.state + (m.id ? ' ' + m.id : ''));
+            if (m.ev === 'state' && (m.state === 'playing' || m.state === 'paused')) fitPicture(true);   // 0.1.24 (below)
             if (m.ev === 'auth') { log.info('driveview-d: account ' + m.state); if (m.state === 'signed_in') { if (mode === 'signin') show('home'); openFeed(); } }
             changed();
         });
@@ -448,6 +452,18 @@ mgu.run({
         function vbox(x, y, w, h) {
             const r = (playRect || rect()).split('x'), a = r[0] / r[1];
             return w / h > a ? [x + (w - h * a) / 2, y, h * a, h] : [x, y + (h - w / a) / 2, w, w / a];
+        }
+        // 0.1.24: the picture at the layout's size once the split screen changes while a video plays (on the player or in
+        // the settings): ytdec again at that size, the sound playing on (service 0.1.19's rect; map left <-> right: the same
+        // size, nothing). again: on a state the service sends (playing, paused) - said once more, as a change asked while it
+        // was still setting the play up went to nothing there (the same size is nothing to it); after an app restart, too
+        function fitPicture(again) {
+            if (!model.active() || !model.can('rect')) return;
+            const r = rect();
+            if (r === playRect && !again) return;
+            if (r !== playRect) log.info('picture ' + r + (playRect ? ' (was ' + playRect + ')' : ''));
+            playRect = r;
+            model.rect(r);
         }
         // it: the tile tapped (its title and channel show while the video is prepared)
         // list: the shelf, or the whole grid, it was picked from; the videos after it play next when one ends (autoplay)
@@ -2000,10 +2016,33 @@ mgu.run({
          */
         const OVK = ['ov:back', 'ov:ask', 'ov:notes', 'ov:qr', 'ov:close', 'ov:repeat', 'ov:rw', 'ov:play', 'ov:ff', 'ov:q', 'ov:zoom', 'ov:bar'];
         const ovKeys = () => {
-            const k = OVK.filter((x) => (x !== 'ov:repeat' || canRepeat()) && (x !== 'ov:notes' || (canPane('comments') && model.id)) && (x !== 'ov:ask' || (canPane('ask') && model.id)));
+            const k0 = OVK.filter((x) => (x !== 'ov:repeat' || canRepeat()) && (x !== 'ov:notes' || (canPane('comments') && model.id)) && (x !== 'ov:ask' || (canPane('ask') && model.id)));
+            const k = k0.slice(0, 1).concat(canLayout() ? LAYOUTS.map((x) => 'ov:lay:' + x) : [], k0.slice(1));
             const q = k.indexOf('ov:qr');
             return model.can('download') && model.id ? k.slice(0, q).concat('ov:dl', k.slice(q)) : k;
         };
+        // 0.1.24: the layout buttons show where the split may: Video while driving on and agreed (the setting's own
+        // condition), a video on the player. A press is the setting changed (settings.onChange: the receiver, the size)
+        const canLayout = () => !!model.id && settings.enabled('screen_split');
+        function setLayout(side) {
+            if (side === layoutNow()) return;
+            log.info('screen split ' + side + ' (on the player)');
+            settings.set('screen_split', side);
+        }
+        // the layout's picture in a box of 40 x 26 around (x, y): the screen's outline; the video's part with its triangle,
+        // the map's part filled with a pin cut out of it (bg: the button's own color)
+        function layoutGlyph(cv, side, x, y, c, bg) {
+            const W = 40, H = 26, x0 = x - W / 2, y0 = y - H / 2;
+            if (side === 'off') { cv.strokeRoundRect(x0, y0, W, H, 4, 3, c); tri(cv, x + 2, y, 13, c); return; }
+            const mx = side === 'map-left' ? x0 : x, vx = side === 'map-left' ? x : x0, px = mx + W / 4;
+            cv.roundRect(mx, y0, W / 2, H, 4, c);
+            cv.fillRect(side === 'map-left' ? mx + W / 2 - 4 : mx, y0, 4, H, c);   // (square on the divider)
+            cv.circle(px, y - 3, 5, bg);
+            cv.quad([[px - 4.4, y - 0.5], [px + 4.4, y - 0.5], [px, y + 7], [px - 4.4, y - 0.5]], bg);
+            cv.circle(px, y - 3, 2, c);
+            cv.strokeRoundRect(x0, y0, W, H, 4, 3, c);
+            tri(cv, vx + W / 4 + 1, y, 11, c);
+        }
         // a play failed with no internet while downloads are on the car: where they are
         function playbackHint(missingRenderer) {
             if (!model.connected) return OFF2;
@@ -2195,6 +2234,24 @@ mgu.run({
                 cv.text(nt, nx - 42, by + 9, 24, on ? C.accent : '#ffffff', Object.assign({}, LIT, { align: 'right' }));
                 tright = nx - 42 - cv.textWidth(nt, 24, LIT) - 24;
             });
+            // (0.1.24) the split screen, here at once: the whole screen | the map left | the map right, the one on in the accent.
+            // Each press area reaches from the top to below the row (the split draws all this at about 0.6). Beside an open
+            // pane with Download's label the row has no room left: none there until it closes (the setting still has it)
+            const SEG = 70, PH = 52, w0 = LAYOUTS.length * SEG;
+            if (canLayout() && tright - w0 - 5 >= LX + 96 + 60) {
+                const lx0 = tright - w0, ly0 = by - PH / 2, on0 = layoutNow();
+                cutPanel(cv, lx0 - 5, ly0 - 5, w0 + 10, PH + 10, 10, C.overlay, C.violet, 2);
+                LAYOUTS.forEach((side, i) => {
+                    const key = 'ov:lay:' + side, sx = lx0 + i * SEG, gx = sx + SEG / 2, on = side === on0, f = focusKey === key;
+                    const bg = on ? C.accent : f ? '#3a2a55' : C.overlay;
+                    if (on || f) cv.roundRect(sx + 2, ly0, SEG - 4, PH, 8, bg);
+                    if (f) cv.strokeRoundRect(sx + 2, ly0, SEG - 4, PH, 8, 3, C.focus);
+                    if (i && !on && LAYOUTS[i - 1] !== on0) cv.fillRect(sx - 1, ly0 + 12, 2, PH - 24, C.edge);   // (none beside the one on)
+                    layoutGlyph(cv, side, gx, by, on ? C.ink : C.text, bg);
+                    tg(sx, 0, SEG, ly0 + PH + 24, run(() => setLayout(side)), key, 8);
+                });
+                tright = lx0 - 5 - 24;
+            }
             if (model.title) cv.text(fit(cv, model.title, 30, Math.min(SW - LX - 160, tright - LX - 96), LITB), LX + 96, by - 4, 30, '#ffffff', LITB);
             if (ch) cv.text(fit(cv, ch, 22, Math.min(SW - LX - 300, tright - LX - 96), LIT), LX + 96, by + 30, 22, '#cccccc', LIT);
             // top right, On phone: a QR code of the video's public link at this second
@@ -2685,6 +2742,7 @@ mgu.run({
                     helloSent = JSON.stringify(model.hi);
                     if (model.connected) ctl.send(Object.assign({ cmd: 'hello' }, model.hi));
                 }
+                fitPicture();
                 sync();
                 dirty = true;
                 kick();

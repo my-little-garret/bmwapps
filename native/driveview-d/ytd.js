@@ -27,13 +27,13 @@ const MEDIA_FILES = ['audio.m4a', 'index.bin', 'video.h264'];
 const VIDEO_DIR_MODE = 0o711;
 // thumb.rgba length -> [w, h]: 160x90 in caches from older proxies, 320x180 since 0.1.6
 const THUMB_SIZES = { 57600: [160, 90], 230400: [320, 180] };
-const VERSION = '0.1.18';   // component.json's (test_ytd.js checks): sent with a log report
+const VERSION = '0.1.19';   // component.json's (test_ytd.js checks): sent with a log report
 // the day this build was released (UTC), bumped with VERSION at each release (tools/release.py refuses one in the
 // future). A head unit clock before it is provably wrong: only then does TLS skip the certificate dates (certTime)
-const BUILT = '2026-12-16';
+const BUILT = '2026-12-18';
 // what `hello` says this build answers for real. The frozen names: health, related, hist (feed hist|liked), ytdlp,
 // remote, proxy, stream, download (library, download, remove, auto_download). A package adds its name here (through the integrator) once its command works
-const CAPS = ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'qrlog', 'warm', 'level'];
+const CAPS = ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'comments', 'summary', 'ask', 'qrlog', 'warm', 'level', 'rect'];
 const LANG_RE = /^[a-z]{2}$/, REGION_RE = /^[A-Z]{2}$/;   // hello's lang ("ru") and region ("RU")
 // the log relay (send_logs posts <REPORT_URL>/v1/report): the only place reports go. MGU_YT_REPORT_URL or opts.reportUrl override it
 const REPORT_URL = '';
@@ -2254,6 +2254,7 @@ Daemon.prototype.onLine = function (line) {
     case 'stop': return this.stop('idle');
     case 'video': return this.setVideo(!!m.on);
     case 'fill': return this.setFill(!!m.on);
+    case 'rect': return this.setRect(m.rect);   // 0.1.19
     case 'loop': this.loop = !!m.on; this.log('loop ' + (this.loop ? 'on' : 'off')); return undefined;
     case 'level': if (this.levelOff !== (m.on === false)) this.log('level ' + (m.on === false ? 'off' : 'on')); this.levelOff = m.on === false; return undefined;   // 0.1.18
     case 'quality': return this.requality(m.quality);
@@ -4187,6 +4188,17 @@ Daemon.prototype.setFill = function (on) {
     const c = this.cur;
     if (!c || c.fill === on) return;
     c.fill = on;
+    if (!this.child) return; // the next ytdec takes it
+    this.killYtdec();
+    this.spawnYtdec(this.paused || this.headWait ? this.elapsed : this.elapsed + (Date.now() - this.lastTickAt));
+};
+// 0.1.19: the picture's size while playing (the app's split screen switched on the player: the whole screen <-> a
+// half): ytdec again at the clock with that rect, as zoom (the sound plays on). Out of form or the same: nothing
+Daemon.prototype.setRect = function (rect) {
+    const c = this.cur;
+    if (!c || !/^\d{2,4}x\d{2,4}$/.test(String(rect)) || c.rect === rect) return;
+    this.log('rect ' + c.rect + ' -> ' + rect);
+    c.rect = rect;
     if (!this.child) return; // the next ytdec takes it
     this.killYtdec();
     this.spawnYtdec(this.paused || this.headWait ? this.elapsed : this.elapsed + (Date.now() - this.lastTickAt));
