@@ -228,7 +228,7 @@ python3 tools/qrlog_decode.py 사진1.jpg 사진2.jpg ...   # 또는 사진 폴�
 
 | MGU Store 항목 | 설치 ID | 압축 패키지 |
 | --- | --- | ---: |
-| 마이튜브 | `driveview` | 약 2.35 MB |
+| 마이튜브 | `driveview` | 약 2.34 MB |
 | 마이튜브 재생 서비스 | `driveview-d` | 약 6.19 MB |
 | 합계 | | 약 8.54 MB |
 
