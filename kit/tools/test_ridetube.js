@@ -545,10 +545,14 @@ async function appFrames() {
         assert.deepStrictEqual(bar(), [], 'no bar where the kit runs the screen');
         assert.ok(pl.extra > 0, 'so the page reaches the screen bottom: extra ' + pl.extra);
         assert.deepStrictEqual(frame().vrect, [0, 0, pl.w, pl.h], 'the player: the video over the whole screen at once');
-        assert.deepStrictEqual(keys(), ['ov:back', 'ov:qr', 'ov:close', 'ov:repeat', 'ov:rw', 'ov:play', 'ov:ff', 'ov:q', 'ov:zoom', 'ov:bar'], 'the overlay controls');
-        {   // Repeat sits between Close and -10 s, apart from both
-            const r = (k) => disp.pageTargets.find((t) => t.key === k), apart = (a, b) => a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
-            assert.ok(apart(r('ov:repeat'), r('ov:close')) && apart(r('ov:repeat'), r('ov:rw')), 'Repeat clear of Close and -10 s');
+        assert.deepStrictEqual(keys(), ['ov:back', 'ov:close', 'ov:repeat', 'ov:rw', 'ov:play', 'ov:ff', 'ov:q', 'ov:zoom', 'ov:bar'], 'the overlay controls (0.1.25: no On phone)');
+        {   // (0.1.25) the middle row one pitch apart, on one line, Play in the middle: Close, Repeat, -10 s | Play | +10 s, Quality, Zoom
+            const r = (k) => disp.pageTargets.find((t) => t.key === k), mx = (k) => r(k).x + r(k).w / 2, my = (k) => r(k).y + r(k).h / 2;
+            const row = ['ov:close', 'ov:repeat', 'ov:rw', 'ov:play', 'ov:ff', 'ov:q', 'ov:zoom'], gaps = row.slice(1).map((k, i) => mx(k) - mx(row[i]));
+            gaps.forEach((g) => assert.ok(Math.abs(g - gaps[0]) < 1 && g > 0, 'the middle row evenly spaced: ' + gaps));
+            row.forEach((k) => assert.ok(Math.abs(my(k) - my('ov:play')) < 1, k + ' on the row'));
+            row.slice(1).forEach((k, i) => assert.ok(r(row[i]).x + r(row[i]).w <= r(k).x, row[i] + ' clear of ' + k));
+            assert.ok(Math.abs(mx('ov:play') * pl.scale + pl.ox - frame().vrect[2] / 2) < 2, 'Play in the middle of the picture: ' + mx('ov:play'));
         }
         // Quality: auto -> 720 (the setting too); zoom: whole picture (default, 0.3.6) -> fill
         disp.pageTargets.find((t) => t.key === 'ov:q').run();
@@ -559,11 +563,6 @@ async function appFrames() {
         await lastIs(d, { cmd: 'fill', on: true }, 'Zoom: fill the screen');
         assert.strictEqual(hu.ctx.settings.get('fill'), true);
         hu.ctx.settings.set('quality', 'auto'); hu.ctx.settings.set('fill', false);
-        await hu.loopFn();
-        disp.pageTargets.find((t) => t.key === 'ov:qr').run();
-        await hu.loopFn();
-        assert.deepStrictEqual(keys(), ['ov:back', 'ov:qr', 'ov:qrcard'], 'On phone: the QR card over the controls');
-        disp.pageTargets.find((t) => t.key === 'ov:qrcard').run();
         await hu.loopFn();
         disp.pageTargets.find((t) => t.key === 'ov:play').run();
         await lastIs(d, { cmd: 'pause' }, 'play / pause on the overlay');
@@ -621,7 +620,7 @@ async function appFrames() {
         await sleep(600);
         assert.strictEqual(d.cmds('seek').length, nS, 'a single tap on the left: no seek');
         await at50();
-        const Z = ovPt(SW - 150, SH / 2 - 6);                // the Zoom control (right third)
+        const Z = ovPt(SW / 2 + 3 * 190, SH / 2 - 6);        // the Zoom control (right third; 0.1.25: the row's third slot right of Play)
         nS = d.cmds('seek').length;
         tap(Z); await hu.loopFn(); tap(Z);
         await sleep(500);
@@ -675,7 +674,7 @@ async function appFrames() {
         disp.onTap(800, 300);
         await hu.loopFn();
         const hid = disp.pageTargets;
-        assert.ok(hid.length === 10 && hid.every((t) => t.w > 1000 && t.h > 500), 'a tap beside them: hidden, each key the whole screen');
+        assert.ok(hid.length === 9 && hid.every((t) => t.w > 1000 && t.h > 500), 'a tap beside them: hidden, each key the whole screen');
         assert.deepStrictEqual(frame().vrect, [0, 0, pl.w, pl.h], 'the video stays whole');
         const pauses = d.cmds('pause').length;
         hid.find((t) => t.key === 'ov:play').run();       // (as the controller pressed on its key, or a tap)
@@ -840,8 +839,12 @@ async function appFrames() {
             const FULL = ev2(pl.w) + 'x' + ev2(pl.h), HALF = ev2(pl.w / 2) + 'x' + ev2(pl.h), rects = () => d.cmds('rect').map((x) => x.rect);
             ['off', 'map-left', 'map-right'].forEach((side) => assert.ok(lay(side) && sx(lay(side)) >= half, side + ': on the movie side: ' + keys()));
             assert.ok(lay('off').x + lay('off').w <= lay('map-left').x && lay('map-left').x + lay('map-left').w <= lay('map-right').x, 'whole | map left | map right');
-            const qr = disp.pageTargets.find((t) => t.key === 'ov:qr');
-            assert.ok(lay('map-right').x + lay('map-right').w <= qr.x && lay('off').y < qr.y + qr.h && qr.y < lay('off').y + lay('off').h, 'in the top row, left of On phone');
+            {   // (0.1.25) the top row: Back, then only these three, at its right end (no Download, Comments, Ask, On phone)
+                const top = disp.pageTargets.filter((t) => t.y < lay('off').y + lay('off').h && t.w < 300).map((t) => t.key);
+                assert.deepStrictEqual(top, ['ov:back', 'ov:lay:off', 'ov:lay:map-left', 'ov:lay:map-right'], 'the top row');
+                const back = sx(disp.pageTargets.find((t) => t.key === 'ov:back')), end = sx(lay('map-right')) + lay('map-right').w * pl.scale;
+                assert.ok(end > pl.w - 60 && end <= pl.w && back >= half && back < half + 120, 'Back at the video\'s left end, the three at its right end (screen px): ' + back + ' ' + end);
+            }
             assert.deepStrictEqual(rects(), [], 'no cap rect: no size said');
             const loops = d.cmds('loop').length;
             d.send({ ev: 'hello', service: '0.1.19', caps: ['loop', 'rect'] });
@@ -861,7 +864,10 @@ async function appFrames() {
             assert.strictEqual(hu.ctx.settings.get('screen_split'), 'off', 'a press is the setting');
             assert.deepStrictEqual(frame().vrect, [0, 0, pl.w, pl.h], 'the whole screen');
             assert.strictEqual(frame().mapRect, null, 'no map');
-            assert.strictEqual(d.cmds('hello').slice(-1)[0].splitMap, false, 'the receiver stops');
+            // (0.1.25) the receiver keeps running: stopped, CarPlay's map start was gone when the split came back (the car)
+            assert.strictEqual(d.cmds('hello').slice(-1)[0].splitMap, true, 'the receiver keeps running on the whole screen');
+            assert.strictEqual(hu.ctx.settings.get('split_keep_map'), true);
+            const hellos = d.cmds('hello').length;
             await until(() => rects().length === 4, 2000, 'the whole size');
             assert.strictEqual(rects()[3], FULL);
             await awake();
@@ -872,7 +878,8 @@ async function appFrames() {
             assert.strictEqual(hu.ctx.settings.get('screen_split'), 'map-right');
             assert.deepStrictEqual(frame().vrect, [0, 0, half, pl.h], 'the video left');
             assert.deepStrictEqual(frame().mapRect, [half, 0, pl.w - half, pl.h], 'the map right');
-            assert.strictEqual(d.cmds('hello').slice(-1)[0].splitMap, true, 'the receiver again');
+            assert.strictEqual(d.cmds('hello').length, hellos, 'the receiver never stopped: nothing to say');
+            assert.strictEqual(hu.ctx.settings.get('split_keep_map'), false);
             await until(() => rects().length === 5, 2000, 'the half again');
             assert.strictEqual(rects()[4], HALF);
             await awake();
@@ -888,7 +895,34 @@ async function appFrames() {
             lay('map-left').run();   // the one on: nothing
             await sleep(300); await hu.loopFn();
             assert.deepStrictEqual(d.got.slice(n).filter((m) => m.cmd === 'rect' || m.cmd === 'hello'), [], 'left <-> right: the same size and receiver, nothing said');
-            console.log('ok   (0.1.24) split screen switched on the player: whole | map left | map right, the setting, the receiver and the picture\'s size follow');
+            // (0.1.25) the whole screen on the player and back to it later: the receiver still on; Off in the settings: it stops
+            await awake();
+            lay('off').run();
+            await sleep(300); await hu.loopFn();
+            assert.strictEqual(d.cmds('hello').length, hellos, 'whole again: the receiver kept');
+            hu.ctx.settings.set('screen_split', 'map-left');   // (the sheet: a split, then Off)
+            await sleep(100);
+            assert.strictEqual(d.cmds('hello').length, hellos, 'a split from the sheet: the receiver already on');
+            hu.ctx.settings.set('screen_split', 'off');
+            await until(() => d.cmds('hello').length === hellos + 1, 2000, 'Off in the settings: hello');
+            assert.strictEqual(d.cmds('hello').slice(-1)[0].splitMap, false, 'Off in the settings: the receiver stops');
+            assert.strictEqual(hu.ctx.settings.get('split_keep_map'), false);
+            hu.ctx.settings.set('screen_split', 'map-left');
+            await until(() => d.cmds('hello').length === hellos + 2 && d.cmds('hello').slice(-1)[0].splitMap === true, 2000, 'the receiver again');
+            // the sheet's Off after the player's whole screen: the receiver stops too, the mark goes
+            await sleep(300); await hu.loopFn(); await awake();
+            lay('off').run();
+            await sleep(300); await hu.loopFn();
+            assert.strictEqual(hu.ctx.settings.get('split_keep_map'), true);
+            assert.strictEqual(d.cmds('hello').length, hellos + 2);
+            hu.ctx.settings.cycle('screen_split');   // (the sheet's press: off -> map-left)
+            hu.ctx.settings.set('screen_split', 'off');
+            await until(() => d.cmds('hello').length === hellos + 3, 2000, 'Off in the settings after the whole screen: hello');
+            assert.strictEqual(d.cmds('hello').slice(-1)[0].splitMap, false);
+            hu.ctx.settings.set('screen_split', 'map-left');
+            await until(() => d.cmds('hello').length === hellos + 4, 2000, 'on again');
+            await sleep(300); await hu.loopFn();
+            console.log('ok   (0.1.24) split screen switched on the player: whole | map left | map right, the setting and the picture\'s size follow; (0.1.25) the top row has only these, the map receiver kept through the whole screen, stopped by the setting\'s Off');
         }
         hu.ctx.settings.set('screen_split', 'map-right');
         await sleep(300); await hu.loopFn();
@@ -1302,12 +1336,10 @@ async function appFrames() {
             console.log('ok   (0.1.18) no internet: the strip in the player, Connect to the service, gone online; the setting told');
         }
 
-        // the side pane (service 0.5.9, caps comments, summary, ask): Comments and Ask in the top bar, each its own pane
-        // right of the video (the picture narrower, the controls closer, Repeat left to the menu); comments as cards;
-        // the knob scrolls it; Ask: YouTube's own on the account, else a Summarize question on the user's Gemini key
-        // (asked only when tapped); Remove key; podcast mode: no pane
-        speedH({ speedVehicleCentreOfGravity: 0 });   // (parked: the picture, so the pane)
-        d.send({ ev: 'hello', service: '0.5.9', caps: ['loop', 'comments', 'summary', 'ask', 'download'] });   // (download: the car's top bar, its fullest)
+        // (0.1.25) the player's top row: Back, the title and the split screen only; no Download, Comments, Ask or On phone
+        // even where the service offers them (the car: too many buttons)
+        speedH({ speedVehicleCentreOfGravity: 0 });   // (parked: the picture)
+        d.send({ ev: 'hello', service: '0.5.9', caps: ['loop', 'comments', 'summary', 'ask', 'download'] });   // (every cap the top bar once had a button for)
         d.send({ ev: 'gemini', set: false });
         d.send({ ev: 'auth', state: 'signed_out' });   // (no account, no key: the hint first)
         d.send({ ev: 'state', state: 'playing', id: 'ZYXWVUTSRQP' }); d.send({ ev: 'time', elapsed: 1000, total: 200000 });
@@ -1315,80 +1347,15 @@ async function appFrames() {
         disp.onPageFocus('ov:play'); await hu.loopFn();
         const full = frame().vrect;
         assert.ok(full, 'the picture (parked)');
-        assert.ok(at(/^ov:notes$/) && at(/^ov:ask$/), 'Comments and Ask in the top bar: ' + disp.pageTargets.map((x) => x.key));
-        // the knob goes through the top bar as it reads, left to right (it went Back, Download, Comments, Ask, On phone)
-        const rowOrder = () => { const top = disp.pageTargets.filter((t) => /^ov:/.test(t.key) && t.y + t.h / 2 < 120), ks = top.map((t) => t.key);
-            assert.deepStrictEqual(ks, top.slice().sort((p, q) => p.x - q.x).map((t) => t.key), 'the top bar in the knob\'s order: ' + ks); return ks; };
-        assert.deepStrictEqual(rowOrder(), ['ov:back', 'ov:ask', 'ov:notes', 'ov:dl', 'ov:qr']);
-        at(/^ov:notes$/).run();
         const drawnUntil = async (fn, what) => { for (let k = 0; k < 20 && !fn(); k++) { await sleep(100); await hu.loopFn(); } assert.ok(fn(), what); };
-        await drawnUntil(() => d.cmds('comments').length, 'comments asked');
-        assert.deepStrictEqual(d.cmds('comments').slice(-1)[0], { cmd: 'comments', id: 'ZYXWVUTSRQP', sort: 'top' });
-        const AVU = 'https://yt3.ggpht.com/ytc/kim=s88-c-k-c0x00ffffff-no-rj';
-        const cms = (who) => Array.from({ length: 12 }, (_, i) => Object.assign({ a: i === 1 ? '@Kim' : '@' + who + i, t: 'Comment number ' + i + ' says something long enough to wrap onto a second line of the pane, maybe a third one too', l: i ? String(i) : '', r: i === 1 ? '2' : '', w: 'il y a 1 jour' },
-            i === 1 ? { i: 'UgxKIM00001', p: AVU } : {}));
-        d.send({ ev: 'comments', id: 'ZYXWVUTSRQP', sort: 'top', count: '2,4 k', items: cms('viewer') });
-        await sleep(100); await drawn();
-        assert.ok(texts.indexOf('Comments  2,4 k') >= 0 && texts.indexOf('@viewer0  ·  il y a 1 jour') >= 0 && texts.indexOf('1 likes') >= 0 && texts.indexOf('2 replies') >= 0 && texts.indexOf('V') >= 0 && texts.indexOf('K') >= 0, 'the comment cards: ' + texts.join('|'));
-        assert.ok(texts.indexOf('@viewer11  ·  il y a 1 jour') < 0, 'the pane shows what fits');
-        assert.ok(at(/^ov:sort:top$/) && at(/^ov:sort:new$/) && texts.indexOf('Top') >= 0 && texts.indexOf('Newest') >= 0, 'the two orders: ' + disp.pageTargets.map((x) => x.key));
-        // the author's picture: asked for the card drawn, it replaces the initial
-        await drawnUntil(() => d.cmds('avatar').length, 'its picture asked');
-        assert.deepStrictEqual(d.cmds('avatar'), [{ cmd: 'avatar', u: AVU }], 'only the comment that has one');
-        d.send({ ev: 'avatar', u: AVU, w: 64, h: 64, rgba: Buffer.alloc(64 * 64 * 4, 200).toString('base64') });
         await sleep(300); await drawn();
-        assert.ok(texts.indexOf('K') < 0 && texts.indexOf('V') >= 0, 'the picture, no initial: ' + texts.join('|'));
-        // replies: a tap on a card that has some opens them under it, again closes them; a card with none does nothing
-        at(/^ov:cm:0$/).run(); await sleep(50); await hu.loopFn();
-        assert.strictEqual(d.cmds('replies').length, 0, 'no replies: nothing asked');
-        at(/^ov:cm:1$/).run();
-        await until(() => d.cmds('replies').length, 2000, 'its replies asked');
-        assert.deepStrictEqual(d.cmds('replies')[0], { cmd: 'replies', id: 'ZYXWVUTSRQP', c: 'UgxKIM00001', sort: 'top' });
-        await sleep(300); await drawn();
-        assert.ok(texts.indexOf('Loading replies...') >= 0, texts.join('|'));
-        d.send({ ev: 'replies', id: 'ZYXWVUTSRQP', c: 'UgxKIM00001', items: [{ a: '@answer', t: 'A reply', l: '', r: '', w: '1 h' }] });
-        await sleep(300); await drawn();
-        assert.ok(texts.indexOf('@answer  ·  1 h') >= 0 && texts.indexOf('A reply') >= 0 && at(/^ov:rp:1:0$/), 'the reply under it: ' + texts.join('|'));
-        at(/^ov:cm:1$/).run(); await sleep(300); await drawn();
-        assert.ok(texts.indexOf('A reply') < 0, 'tapped again: closed');
-        // newest first: asked again in that order; the other order's late answer is not shown
-        at(/^ov:sort:new$/).run();
-        await until(() => d.cmds('comments').some((x) => x.sort === 'new'), 2000, 'Newest: asked');
-        d.send({ ev: 'comments', id: 'ZYXWVUTSRQP', sort: 'top', count: '2,4 k', items: [{ a: '@late', t: 'late', l: '', r: '', w: '' }] });
-        d.send({ ev: 'comments', id: 'ZYXWVUTSRQP', sort: 'new', count: '2,4 k', items: cms('recent') });
-        await sleep(300); await drawn();
-        assert.ok(texts.indexOf('@recent0  ·  il y a 1 jour') >= 0 && texts.indexOf('late') < 0, 'the newest: ' + texts.join('|'));
-        assert.strictEqual(d.cmds('summary').length + d.cmds('ask').length, 0, 'Comments: no Gemini asked');
-        assert.ok(!at(/^ov:repeat$/) && at(/^ov:pane$/) && at(/^ov:pclose$/) && !at(/^ov:tab:/), 'the pane\'s keys, no tabs, no Repeat beside it: ' + disp.pageTargets.map((x) => x.key));
-        const v = frame().vrect;
-        assert.ok(v && v[0] + v[2] <= (1600 - 500) * disp.place.scale + 1 && v[2] < full[2], 'the picture left of the pane: ' + v + ' (was ' + full + ')');
-        const px = (k) => { const t = at(new RegExp('^' + k + '$')); return [t.x, t.x + t.w]; }, pane = at(/^ov:pane$/);
-        rowOrder();
-        assert.ok(at(/^ov:dl$/) && px('ov:back')[1] + 200 <= px('ov:ask')[0], 'the top bar beside the pane: Back, room for the title, then Ask: ' + px('ov:back') + ' ' + px('ov:ask'));
-        ['ov:close', 'ov:rw', 'ov:play', 'ov:ff', 'ov:q', 'ov:zoom', 'ov:ask', 'ov:notes'].forEach((k) => assert.ok(px(k)[1] <= pane.x, k + ' left of the pane'));
-        [['ov:close', 'ov:rw'], ['ov:rw', 'ov:play'], ['ov:play', 'ov:ff'], ['ov:ff', 'ov:q'], ['ov:q', 'ov:zoom'], ['ov:ask', 'ov:notes']].forEach(([a1, b1]) => assert.ok(px(a1)[1] <= px(b1)[0], a1 + ' clear of ' + b1));
-        // the knob: card after card, the ones below scrolled into view
-        const turn = (n) => { const L = disp.ccuLast; disp._ccu({ frontRotaryEncoderOperation: ((L ? L.k : 0) + n) & 0xffff, frontRotaryEncoderPushButton: 0, frontRotaryEncoderDeflection: 0 }); };
-        assert.ok(!(pane || {}).turn, 'the pane leaves the knob to its cards');
-        disp.focusKey = 'tgt:ov:pclose';
-        const cwalk = [];
-        for (let k = 0; k < 12 && disp.focusKey !== 'tgt:ov:cm:5'; k++) { turn(1); cwalk.push(disp.focusKey); await sleep(30); await hu.loopFn(); }
-        assert.deepStrictEqual(cwalk, ['tgt:ov:sort:top', 'tgt:ov:sort:new'].concat([0, 1, 2, 3, 4, 5].map((k) => 'tgt:ov:cm:' + k)), 'the orders, then every card');
-        await sleep(300); await drawn();
-        assert.ok(texts.indexOf('@recent0  ·  il y a 1 jour') < 0 && texts.indexOf('@recent5  ·  il y a 1 jour') >= 0, 'the knob scrolls it: ' + texts.join('|'));
-        for (let k = 0; k < 12; k++) { speedH({ speedVehicleCentreOfGravity: 0 }); await sleep(900); }   // (the speed signal stays fresh: parked; past the 10 s resume notice, which pins the overlay too)
-        d.send({ ev: 'time', elapsed: 6000, total: 200000 }); await sleep(50);   // (a tick: the frame drawn again, as playing does)
-        await drawn();
-        assert.ok(at(/^ov:pane$/), 'the pane stays past the overlay\'s 4 s');
-        // the controller's touchpad over the video (car test 29/11): two fingers scroll the pane (the player has no page
-        // to scroll); one finger moves the pointer, drawn over the picture (the player has no kit header to carry it)
+        ['ov:notes', 'ov:ask', 'ov:dl', 'ov:qr', 'ov:pane'].forEach((k) => assert.ok(!at(new RegExp('^' + k + '$')), 'no ' + k + ': ' + disp.pageTargets.map((x) => x.key)));
+        ['Comments', 'Ask', 'Download', 'On phone'].forEach((t) => assert.ok(texts.indexOf(t) < 0, 'no ' + t + ' drawn: ' + texts.join('|')));
+        assert.ok(at(/^ov:repeat$/) && at(/^ov:zoom$/), 'the middle row as ever');
+        // the controller's touchpad over the video (car test 29/11): one finger moves the pointer, drawn over the picture
+        // (the player has no kit header to carry it)
         { assert.ok(car.padH, 'the touchpad watched');
           const lift = () => car.padH({ statusSystemModeFrontSide: 3 });
-          const firstShown = () => { const m = texts.map((t) => /^@recent(\d+) /.exec(t)).find(Boolean); return m ? +m[1] : -1; };
-          const before = firstShown();   // (the frame just drawn above)
-          for (let k = 0; k <= 10; k++) { const y = 300 - 200 * k / 10; car.padH({ statusSystemModeFrontSide: 3, touchCoordinatesX1FrontSide: 200, touchCoordinatesY1FrontSide: y, touchCcoordinatesX2FrontSide: 280, touchCoordinatesY2FrontSide: y + 4, touchCoordinatesZ1FrontSide: 0 }); }
-          lift(); await sleep(100); await drawn();
-          assert.ok(before >= 2 && firstShown() >= 0 && firstShown() < before, 'two fingers down on the pad: the pane went back up (' + before + ' -> ' + firstShown() + ')');
           let dots = 0; const od = disp._drawPtr;
           disp._drawPtr = function (c) { if (this.ptrShown()) dots++; return od.call(this, c); };
           disp.ptr = null;
@@ -1397,118 +1364,7 @@ async function appFrames() {
           disp._drawPtr = od;
           assert.ok(disp.ptrShown() && dots > 0 && disp.app && disp.app.bare, 'one finger over the video: the pointer drawn over it (' + dots + ')');
           disp.ptr = null; }
-        // Ask, signed out, no key: where to get one; nothing asked
-        at(/^ov:ask$/).run(); await sleep(50); await drawn();
-        assert.ok(texts.some((x) => /aistudio\.google\.com/.test(x)) && texts.indexOf('Gemini') >= 0, 'no key: where to get one: ' + texts.join('|'));
-        assert.strictEqual(d.cmds('summary').length + d.cmds('ask').length, 0, 'signed out, no key: nothing asked');
-        d.send({ ev: 'gemini', set: true });
-        await sleep(300); await drawn();
-        assert.ok(at(/^ov:chip:sum$/) && texts.indexOf('Summarize the video') >= 0, 'a key: its question: ' + texts.join('|'));
-        assert.strictEqual(d.cmds('summary').length, 0, 'a key: still nothing asked until tapped (a paid ask)');
-        at(/^ov:chip:sum$/).run();
-        await drawnUntil(() => d.cmds('summary').length, 'Summarize tapped: asked');
-        await sleep(300); await drawn();   // (a frame redraws at most every 250 ms when nothing changed)
-        assert.ok(texts.indexOf('Gemini is watching the video...') >= 0 && !at(/^ov:chip:sum$/), texts.join('|'));
-        d.send({ ev: 'summary', id: 'ZYXWVUTSRQP', text: 'A test video.\n- first point\n- second point' });
-        await sleep(100); await drawn();
-        assert.ok(texts.indexOf('A test video.') >= 0 && texts.indexOf('•  first point') >= 0, 'the summary: ' + texts.join('|'));
-        d.send({ ev: 'summary', id: 'OTHERVIDEO1', text: 'late' });
-        await sleep(50); await drawn();
-        assert.ok(texts.indexOf('late') < 0, 'another video\'s late answer is not shown');
-        at(/^ov:pkey$/).run(); await sleep(50); await drawn();
-        assert.strictEqual(d.cmds('gemini_key').length, 0, 'one press: armed only');
-        assert.ok(texts.indexOf('Press again to remove') >= 0, texts.join('|'));
-        at(/^ov:pkey$/).run();
-        await until(() => d.cmds('gemini_key').length, 2000, 'Remove key, pressed again');
-        assert.deepStrictEqual(d.cmds('gemini_key').slice(-1)[0], { cmd: 'gemini_key', key: null });
-        d.send({ ev: 'gemini', set: true });
-        await drawnUntil(() => at(/^ov:chip:sum$/), 'the key again: its question back');
-        at(/^ov:chip:sum$/).run();
-        await drawnUntil(() => d.cmds('summary').length > 1, 'asked again');
-        d.send({ ev: 'summary', id: 'ZYXWVUTSRQP', error: 'quota' });   // (an error stays: no ask again by itself)
-        const s0 = d.cmds('summary').length;
-        await sleep(300); await hu.loopFn(); await hu.loopFn();
-        assert.strictEqual(d.cmds('summary').length, s0, 'an error is not asked again by itself');
-        await drawnUntil(() => texts.join(' ').indexOf('no free quota') >= 0 || (texts.length = 0, false), 'the error shown');
-        at(/^ov:chip:sum$/).run();
-        await until(() => d.cmds('summary').length > s0, 2000, 'its question tapped again: asked again');
-        d.send({ ev: 'state', state: 'playing', id: 'NEXTVIDEO01' });   // the next video on its own, the pane still open
-        for (let k = 0; k < 8; k++) { await sleep(100); await hu.loopFn(); }
-        assert.ok(!d.cmds('summary').some((x) => x.id === 'NEXTVIDEO01'), 'a new video is not summed up by itself (a paid ask)');
-        d.send({ ev: 'state', state: 'playing', id: 'ZYXWVUTSRQP' });
-        speedH({ speedVehicleCentreOfGravity: 50 * 64 });
-        await sleep(300); await hu.loopFn();
-        assert.ok(!at(/^ov:pane$/) && !at(/^ov:notes$/) && !at(/^ov:ask$/), 'driving (podcast mode): no pane, no button: ' + disp.pageTargets.map((x) => x.key));
-        speedH({ speedVehicleCentreOfGravity: 0 });
-        await sleep(300); await hu.loopFn();
-        assert.ok(at(/^ov:pane$/), 'parked again: the pane back');
-        at(/^ov:pclose$/).run(); await sleep(50); await hu.loopFn();
-        assert.ok(!at(/^ov:pane$/) && at(/^ov:repeat$/), 'closed: the full picture, Repeat back');
-        // signed in: YouTube's own Ask (its words, its questions; an answer's moments seek, its videos play)
-        d.send({ ev: 'gemini', set: false }); d.send({ ev: 'auth', state: 'signed_in' });
-        d.send({ ev: 'state', state: 'playing', id: 'SIGNEDIN001' });
-        await sleep(100); await hu.loopFn();
-        at(/^ov:ask$/).run();
-        await drawnUntil(() => d.cmds('ask').some((x) => x.id === 'SIGNEDIN001'), 'signed in: YouTube\'s questions asked');
-        assert.strictEqual(d.cmds('summary').length, s0 + 1, 'nothing summed up by itself');
-        d.send({ ev: 'ask', id: 'SIGNEDIN001', title: 'Posez des questions sur cette vidéo', note: 'Vérifiez les réponses de l\'IA.', foot: ['Demander à ', 'Gemini'], chips: ['Résume la vidéo', 'Recommande du contenu associé', 'Q3', 'Q4', 'Q5', 'Q6'] });
-        await sleep(300); await drawn();
-        assert.ok(['Posez des questions sur cette vidéo', 'Vérifiez les réponses de l\'IA.', 'Demander à ', 'Gemini', 'Résume la vidéo', 'Q5'].every((t) => texts.indexOf(t) >= 0) && texts.indexOf('Q6') < 0, 'YouTube\'s Ask, five questions: ' + texts.join('|'));
-        at(/^ov:chip:0$/).run();
-        await until(() => d.cmds('ask_chip').length, 2000, 'a question tapped');
-        assert.deepStrictEqual(d.cmds('ask_chip').slice(-1)[0], { cmd: 'ask_chip', id: 'SIGNEDIN001', i: 0 });
-        await sleep(300); await drawn();
-        assert.ok(texts.indexOf('Résume la vidéo') >= 0 && texts.indexOf('Gemini is watching the video...') >= 0 && !at(/^ov:chip:/), 'asked, waiting: ' + texts.join('|'));
-        d.send({ ev: 'ask_answer', id: 'SIGNEDIN001', i: 0, blocks: [{ text: 'Intro.' }, { text: 'Point one', ts: '0:42', ms: 42000 }, { videos: [{ id: 'RELATEDVID1', title: 'Related video', channel: 'Chan', duration_s: 65 }] }], chips: ['Follow up?'] });
-        await sleep(300); await drawn();
-        assert.ok(['Intro.', '0:42', 'Point one', 'Related video', 'Chan', '1:05', 'Follow up?'].every((t) => texts.indexOf(t) >= 0), 'the answer: ' + texts.join('|'));
-        await drawnUntil(() => d.cmds('thumb').some((x) => x.id === 'RELATEDVID1'), 'the video card\'s picture asked');
-        d.send({ ev: 'ask_answer', id: 'SIGNEDIN001', error: 'busy' });   // (no turn waiting: ignored)
-        at(/^ov:seek:\d+:42000$/).run();
-        await until(() => d.cmds('seek').some((x) => x.ms === 42000), 2000, 'a moment tapped: there');
-        at(/^ov:chip:0$/).run();
-        await until(() => d.cmds('ask_chip').length > 1, 2000, 'a follow-up');
-        const a0 = d.cmds('ask').length;
-        d.send({ ev: 'ask_answer', id: 'SIGNEDIN001', error: 'stale' });
-        await until(() => d.cmds('ask').length > a0, 2000, 'the service lost the questions: asked again');
-        d.send({ ev: 'ask', id: 'SIGNEDIN001', title: 'T', note: '', foot: ['Demander à ', 'Gemini'], chips: ['Again?'] });
-        await sleep(300); await drawn();
-        assert.ok(texts.indexOf('Point one') >= 0 && texts.indexOf('Again?') >= 0, 'the answers so far stay, the new questions under them: ' + texts.join('|'));
-        const pv = d.cmds('play').length;
-        at(/^ov:vid:\d+:RELATEDVID1$/).run();
-        await until(() => d.cmds('play').length > pv, 2000, 'a suggested video tapped: played');
-        assert.strictEqual(d.cmds('play').slice(-1)[0].id, 'RELATEDVID1');
-        d.send({ ev: 'state', state: 'playing', id: 'RELATEDVID1' });
-        await drawnUntil(() => d.cmds('ask').some((x) => x.id === 'RELATEDVID1'), 'the new video\'s questions (free: YouTube\'s)');
-        // the controller alone: a question pressed keeps it on the pane (never Play); turning walks every moment, the
-        // ones below scrolled into view, to the follow-up question at the end
-        d.send({ ev: 'ask', id: 'RELATEDVID1', title: 'T', note: '', foot: ['Ask ', 'Gemini'], chips: ['A?'] });
-        await sleep(300); await hu.loopFn();
-        disp.onPageFocus('ov:chip:0'); disp.focusKey = 'tgt:ov:chip:0';
-        at(/^ov:chip:0$/).run();
-        await until(() => d.cmds('ask_chip').some((x) => x.id === 'RELATEDVID1'), 2000, 'pressed');
-        await sleep(300); await hu.loopFn(); await hu.loopFn();
-        await sleep(50);
-        assert.strictEqual(disp.focusKey, 'tgt:ov:pane', 'its chip gone: the controller on the pane, not Play');
-        d.send({ ev: 'ask_answer', id: 'RELATEDVID1', i: 0, blocks: Array.from({ length: 10 }, (_, k) => ({ text: 'Moment ' + k + ' with a sentence long enough to take two lines of the pane', ts: '0:' + (10 + k), ms: (10 + k) * 1000 })), chips: ['Last?'] });
-        await sleep(300); await hu.loopFn();
-        assert.ok(!at(/^ov:chip:0$/) && !(at(/^ov:pane$/) || {}).turn, 'the follow-up below the fold; the pane leaves the knob to its places: ' + disp.pageTargets.map((x) => x.key));
-        disp.focusKey = 'tgt:ov:pclose';
-        const walked = [];
-        for (let k = 0; k < 20 && disp.focusKey !== 'tgt:ov:chip:0'; k++) { turn(1); walked.push(disp.focusKey); await sleep(30); await hu.loopFn(); }
-        assert.strictEqual(disp.focusKey, 'tgt:ov:chip:0', 'turned to the follow-up: ' + walked.join(' '));
-        assert.deepStrictEqual(walked.filter((x) => /seek/.test(x)).map((x) => x.split(':').pop()), Array.from({ length: 10 }, (_, k) => String((10 + k) * 1000)), 'every moment, in order');
-        await sleep(300); await drawn();
-        assert.ok(texts.indexOf('Last?') >= 0 && at(/^ov:chip:0$/), 'scrolled into view: ' + texts.join('|'));
-        assert.ok(walked.indexOf('tgt:ov:pane') < 0, 'never stuck on the pane on the way');
-        d.send({ ev: 'ask', id: 'RELATEDVID1', error: 'noask' });
-        await sleep(300); await drawn();
-        assert.ok(texts.join(' ').indexOf('YouTube does not offer a summary for this video') >= 0, texts.join('|'));
-        d.send({ ev: 'auth', state: 'signed_in' });   // (said again, unchanged: the pane's Ask stays)
-        await sleep(300); await drawn();
-        assert.ok(texts.join(' ').indexOf('YouTube does not offer a summary for this video') >= 0 && d.cmds('ask').filter((x) => x.id === 'RELATEDVID1').length === 1, 'auth said again: nothing asked again');
-        at(/^ov:ask$/).run(); await sleep(50); await hu.loopFn();
-        assert.ok(!at(/^ov:pane$/), 'Ask pressed again: closed');
+        d.send({ ev: 'auth', state: 'signed_in' });
         // signed in, a video with no chapters: YouTube's Ask moments are its chapters (asked once, after 30 s); one
         // with chapters of its own is never asked
         d.send({ ev: 'state', state: 'playing', id: 'CHAPTERSVD1' }); d.send({ ev: 'extras', id: 'CHAPTERSVD1', chapters: [[0, 'Intro']], segments: [] });
@@ -1534,10 +1390,7 @@ async function appFrames() {
         d.send({ ev: 'extras', id: 'MOMENTSVID1', chapters: [], segments: [[50000, 60000, 'sponsor']] });
         d.send({ ev: 'time', elapsed: 41000, total: 600000 });
         await drawnUntil(() => texts.some((x) => x.indexOf('The first moment') >= 0) || (texts.length = 0, false), 'extras with no chapters: the moments stay');
-        d.send({ ev: 'hello', service: '0.5.8', caps: ['loop'] });
-        await sleep(100); await hu.loopFn();
-        assert.ok(!at(/^ov:notes$/) && !at(/^ov:ask$/), 'an older service: no Comments, no Ask');
-        console.log('ok   side pane: comment cards and Ask (YouTube\'s, else the user\'s key, asked on a tap) right of the video, scrolled by the knob, Remove key, never in podcast mode');
+        console.log('ok   (0.1.25) the top row without Download, Comments, Ask, On phone (every cap offered); the pointer over the video; Ask moments as chapters');
 
         // Playlists: a playlist plays on past its grid's row of four; members-only videos left out (the setting's default)
         hu.handlers.BTN_PL();
@@ -2634,7 +2487,7 @@ async function wp10Frames(x) {
 // the controller never left on a key the page after a change lacks, pushed left goes back from the player and the
 // question pages (logs, clock warning, Video while driving)
 // ======== 0.6.0 downloads (cap download): Library on the rail and in the menu, On this car on Home, the player's
-// Download / Downloaded, a downloading tile, signed out Continue watching and On this car, the offline hint
+// a downloading tile, signed out Continue watching and On this car, the offline hint
 async function offlineFrames(x) {
     const { hu, d, disp, drawn, texts } = x;
     const tgt = (k) => disp.pageTargets.find((t) => (k instanceof RegExp ? k.test(t.key) : t.key === k));
@@ -2663,29 +2516,14 @@ async function offlineFrames(x) {
     tgt('rail:library').run();
     await sleep(50); await drawn();
     assert.ok(texts.indexOf('Library') >= 0 && texts.indexOf('1 video') >= 0 && tgt(/^l:\d+:DLGOING0001$/), 'the Library page, one ready: ' + texts.join('|'));
-    // a download played (from its tile), then removed from the player
+    // a download played (from its tile); (0.1.25) the player has no Download / Downloaded button any more
     tgt(/^l:\d+:DLREADY0001$/).run();
     await until(() => (d.cmds('play').slice(-1)[0] || {}).id === 'DLREADY0001', 2000, 'the download plays');
     d.send({ ev: 'state', state: 'playing', id: 'DLREADY0001', title: 'Saved for the trip' }); d.send({ ev: 'time', elapsed: 1000, total: 600000 });
     hu.handlers.BTN_NOW(); await sleep(100); await drawn();
-    assert.ok(tgt('ov:dl') && texts.indexOf('Downloaded') >= 0, 'the player: Downloaded: ' + texts.join('|'));
-    const nRm = d.cmds('remove').length;
-    tgt('ov:dl').run();
-    await sleep(100); await drawn();
-    assert.ok(d.cmds('remove').length === nRm && texts.indexOf('Press again to remove') >= 0, 'Downloaded pressed once: asks again, nothing removed: ' + texts.join('|'));
-    tgt('ov:dl').run();
-    await lastIs(d, { cmd: 'remove', id: 'DLREADY0001' }, 'Downloaded pressed twice: removed');
-    // another video: Download; asked with its title and the quality setting; then Downloading...
+    assert.ok(!tgt('ov:dl') && texts.indexOf('Downloaded') < 0 && texts.indexOf('Download') < 0, 'the player: no Download button: ' + texts.join('|'));
     d.send({ ev: 'state', state: 'playing', id: 'NEWVIDEO001', title: 'Fresh one' });
     await sleep(100); await drawn();
-    assert.ok(texts.indexOf('Download') >= 0, 'not saved: Download: ' + texts.join('|'));
-    tgt('ov:dl').run();
-    await until(() => (d.cmds('download').slice(-1)[0] || {}).id === 'NEWVIDEO001', 2000, 'Download pressed');
-    const dl = d.cmds('download').slice(-1)[0];
-    assert.deepStrictEqual([dl.meta.title, dl.meta.duration_s, typeof dl.quality], ['Fresh one', 600, 'string'], 'asked with its title, length and quality: ' + JSON.stringify(dl));
-    d.send({ ev: 'library', items: [{ id: 'NEWVIDEO001', title: 'Fresh one', ready: false, pct: 7 }, { id: 'DLGOING0001', title: 'On its way', ready: true }] });
-    await sleep(100); await drawn();
-    assert.ok(texts.indexOf('Downloading 7 %') >= 0, 'the player says how far: ' + texts.join('|'));
     // a play failing with no internet, downloads on the car: where they are; online: not said
     d.send({ ev: 'state', state: 'error', id: 'NEWVIDEO001' }); d.send({ ev: 'error', msg: 'fetch: getaddrinfo EAI_AGAIN', offline: true });
     await sleep(100); await drawn();
@@ -2717,7 +2555,7 @@ async function offlineFrames(x) {
         if (!/^zh/.test(f)) assert.ok(cv.textWidth(l, 18, { literal: true, font: 'bold' }) <= 90, f + ': ' + l + ' fits the rail');
     });
     hu.ui.visible = v;
-    console.log('ok   downloads: Library and On this car, Download / Downloaded in the player, the tiles\' states, signed out, the offline hint, auto-download');
+    console.log('ok   downloads: Library and On this car, (0.1.25) no Download in the player, the tiles\' states, signed out, the offline hint, auto-download');
 }
 
 async function wp12Frames(x) {

@@ -259,7 +259,12 @@ mgu.run({
         // 0.1.24: the split screen's three layouts (the setting's values), switched on the player too (drawFull's top row)
         const LAYOUTS = ['off', 'map-left', 'map-right'];
         const layoutNow = () => (LAYOUTS.indexOf(settings.get('screen_split')) >= 0 ? settings.get('screen_split') : 'off');
-        const hello = () => Object.assign({ app: APP_VERSION, splitMap: !!splitLayout() }, helloLang(getLanguage(), ctx.hmiLanguage && ctx.hmiLanguage(),
+        // 0.1.25: the map receiver (hello's splitMap) stays on while the player shows the whole screen it was switched to
+        // there (split_keep_map, not in the sheet): CarPlay sends the map's start (SPS, PPS, keyframe) only when it connects,
+        // so a receiver stopped for the whole screen and started again for the split had none, and showed no map until
+        // CarPlay connected again (the car, 0.1.24). Off only when the setting itself goes Off (or the split may not show).
+        const mapWanted = () => settings.enabled('screen_split') && (!!splitLayout() || settings.get('split_keep_map') === true);
+        const hello = () => Object.assign({ app: APP_VERSION, splitMap: mapWanted() }, helloLang(getLanguage(), ctx.hmiLanguage && ctx.hmiLanguage(),
             settings.get('language') === 'auto'));
         let helloSent = JSON.stringify(hello());
         const parked = Parked.watch(ctx, log, { strict: true });
@@ -623,7 +628,7 @@ mgu.run({
         let picArea = null, taps = null, tapFx = null, tapHeld = false, downAt = null;
         const TAP_MS = 400;
         const live = () => model.state === 'playing' || model.state === 'paused';
-        const third = (a, x) => (x < 0 || x >= a.SW ? 0 : x < a.SW * 0.35 ? -1 : x > a.SW * 0.65 ? 1 : 0);   // (right of SW: the side pane)
+        const third = (a, x) => (x < 0 || x >= a.SW ? 0 : x < a.SW * 0.35 ? -1 : x > a.SW * 0.65 ? 1 : 0);
         const onCtl = (ctls, x, y) => ctls.some((r) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h);
         function tapDown(sx, sy) {
             const a = picArea, now = Date.now();
@@ -648,15 +653,6 @@ mgu.run({
             if (dir && !onCtl(a.ctls, x, y)) taps = { dir, t: now, x, y, n: 0, ctls: a.ctls };
         }
         if (ctx.onTouch) ctx.onTouch((phase, sx, sy) => {
-            // a finger moved on the side pane's text: it scrolls (a line every PANE_LINE px); not moved, a tap as before
-            const pb = paneBody;
-            if (phase === 1) paneDrag = pb && mode === 'player' && (sx - pb.origin) / pb.s >= pb.x0 && (sx - pb.origin) / pb.s < pb.x1 && sy / pb.s >= pb.y0 && sy / pb.s < pb.y1 ? { sy, top: paneTop, moved: false } : null;
-            else if (paneDrag) {
-                const g = paneDrag;
-                if (phase === 3) paneDrag = null;
-                if (!g.moved && Math.abs(sy - g.sy) > 14) g.moved = true;
-                if (g.moved) { paneTop = g.top + Math.round((g.sy - sy) / (pb ? pb.s : 1) / PANE_LINE); wake(); return true; }
-            }
             if (phase === 1) {
                 scrub = null; tapHeld = false;
                 const b = seekBar, x = b ? (sx - b.origin) / b.s : 0, y = b ? sy / b.s : 0;
@@ -781,21 +777,15 @@ mgu.run({
         // the pad sends fingers only in touch mode: on while our page shows where the kit runs the screen, off after
         const padWanted = () => ui.isVisible('VIEW') && (!ui.hasFocus || ui.hasFocus('VIEW')) && !!(last && last.own);   // (last: the frame drawn last)
         // two fingers scroll, one finger moves the pointer, a tap presses what it is on
-        let padRest = 0;   // two fingers on the side pane: the px short of its next line
         // what the pad did, one log line every 5 s while in use (car reports: nothing / not in touch mode / moves)
         const padN = { frames: 0, other: 0, moves: 0, scrolls: 0, taps: 0 };
         setInterval(() => {
             if (!padN.frames) return;
-            log.info('touchpad: ' + Object.keys(padN).map((k) => k + ' ' + padN[k]).join(', ') + ' (' + mode + (paneBody ? ', pane' : '') + ')');
+            log.info('touchpad: ' + Object.keys(padN).map((k) => k + ' ' + padN[k]).join(', ') + ' (' + mode + ')');
             Object.keys(padN).forEach((k) => { padN[k] = 0; });
         }, 5000);
         const pad = new Touchpad((dy) => {
             padN.scrolls++;
-            if (mode === 'player' && paneBody) {   // the player has no page to scroll: the side pane does, a line every PANE_LINE px
-                padRest += dy; const n = Math.trunc(padRest / PANE_LINE);
-                if (n) { padRest -= n * PANE_LINE; paneTop += n; wake(); }
-                return;
-            }
             if (ctx.scroll && ctx.scroll(dy)) dirty = true;
         },
             (dx, dy) => { padN.moves++; if (ctx.pointer) ctx.pointer.move(dx, dy); }, () => { padN.taps++; if (ctx.pointer) ctx.pointer.tap(); });
@@ -981,16 +971,7 @@ mgu.run({
             }, () => { voltBusy = false; });
         }
         setInterval(() => { try { batteryGuard(); } catch (e) { log.error('battery', e); } }, 1000);
-        // the side pane right of the video, as YouTube's TV apps: paneMode 'comments' (cap comments: the top comments) or
-        // 'ask' (caps ask, summary: Gemini's Ask), each its own button in the player's top bar (pressed again: closed);
-        // shown only where the picture is (never in podcast mode). paneTop: the first line shown; paneBody: its text's
-        // place in the last frame (overlay px), paneDrag: a finger scrolling it. Nothing paid is asked by itself: a
-        // summary on the user's Gemini key only when its question is tapped
-        let paneMode = null, paneTop = 0, paneBody = null, paneDrag = null;
-        const canPane = (m) => (m === 'ask' ? model.can('ask') || model.can('summary') : model.can('comments'));
-        const paneShown = () => !!paneMode && mode === 'player' && !!model.id && canPane(paneMode) && !noVideo();
-        function togglePane(m) { paneMode = paneMode === m ? null : m; paneTop = 0; }
-        let ovUntil = 0, qrUntil = 0, qrAt = 0;   // qrUntil: the On phone QR card shows until then; qrAt: the time it links to
+        let ovUntil = 0;
         function wake() { ovUntil = Date.now() + OVERLAY_MS; dirty = true; kick(); }
         // the overlay's -10 s / +10 s (#18): a tap (finger or controller press) seeks 10 s; held SKIP_HOLD_MS the
         // button turns into previous / next video, and letting go takes it. skipHold: {dir, armed, t} while held
@@ -1016,8 +997,8 @@ mgu.run({
             wake();
         };
         // it stays while there is no moving picture to look at
-        const pinned = () => model.state !== 'playing' || !videoShown || noVideo() || !!askSeg() || !!scrub || !!model.resumedNow(Date.now()) || !!paneBody;   // (paneBody: the pane drawn in the last frame)
-        const overlay = () => pinned() || Date.now() < ovUntil || Date.now() < qrUntil;
+        const pinned = () => model.state !== 'playing' || !videoShown || noVideo() || !!askSeg() || !!scrub || !!model.resumedNow(Date.now());
+        const overlay = () => pinned() || Date.now() < ovUntil;
         // a tap beside the controls (no target): hides them
         if (ctx.onTap) ctx.onTap(() => { if (mode === 'player' && !pinned() && overlay()) { ovUntil = 0; dirty = true; } });
         // the controller pushed left in the player: back to the list it came from; pushed left at a channel's
@@ -1557,7 +1538,7 @@ mgu.run({
             const vid = /^[a-z]+:\d+:([A-Za-z0-9_-]{11})$/.exec(key || '');
             const lw = laid.mode === mode && laid.where[key], lr = lw && laid.rows[lw.ri].items[lw.i];
             if (vid && playable(lr)) dwell = setTimeout(() => { if (focusKey === key && mode === laid.mode && mode !== 'player') model.prefetch(vid[1]); }, 500);
-            if (key && key.indexOf('ov:') === 0) { if (how !== 'pointer' && paneBody) paneReveal(key); wake(); return; }      // the controller in the player: its overlay (and the pane's place it is on, in view)
+            if (key && key.indexOf('ov:') === 0) { wake(); return; }      // the controller in the player: its overlay
             if (how === 'pointer') return;                                 // the pointer picks what shows: the page stays put
             const w = key && laid.mode === mode && laid.where[key];
             if (!w) return;
@@ -1944,10 +1925,9 @@ mgu.run({
             }
             return true;
         }
-        function pictures(cv, movie, y, h, allowMovie, sidePanel) {
-            const movieW = movie.w - (sidePanel || 0);
+        function pictures(cv, movie, y, h, allowMovie) {
             if (!movie.mapW) {
-                if (allowMovie) cv.video(VID, ...vbox(movie.x, y, movieW, h), 0);
+                if (allowMovie) cv.video(VID, ...vbox(movie.x, y, movie.w, h), 0);
                 return;
             }
             const mapX = movie.mapX, mapW = movie.mapW;
@@ -1960,7 +1940,7 @@ mgu.run({
                 if (mapInfo) cv.text(fit(cv, mapInfo, size * 0.65, mapW - 32, {literal: true}), mapX + mapW / 2, y + h / 2 + size * (why[1] ? 2.2 : 1.3), size * 0.65, C.dim, {literal: true, align: 'center'});
             }
             if (guideOn()) drawGuide(cv, mapX, y, mapW, h, mapX === 0 ? 92 : 16);   // (the full player's map on the left: right of the home button)
-            if (allowMovie) cv.video(VID, movie.x, y, movieW, h, 0);
+            if (allowMovie) cv.video(VID, movie.x, y, movie.w, h, 0);
             cv.fillRect(Math.max(mapX, movie.x) - 1, y, 2, h, C.edge);
         }
         function drawPlayer(cv) {
@@ -2014,20 +1994,21 @@ mgu.run({
          * the page's px (dx, dy). Hidden, the same keys cover the whole screen and only show it again (the
          * controller stays on its key, so a turn or a press wakes it; a tap anywhere too).
          */
-        const OVK = ['ov:back', 'ov:ask', 'ov:notes', 'ov:qr', 'ov:close', 'ov:repeat', 'ov:rw', 'ov:play', 'ov:ff', 'ov:q', 'ov:zoom', 'ov:bar'];
+        const OVK = ['ov:back', 'ov:close', 'ov:repeat', 'ov:rw', 'ov:play', 'ov:ff', 'ov:q', 'ov:zoom', 'ov:bar'];
         const ovKeys = () => {
-            const k0 = OVK.filter((x) => (x !== 'ov:repeat' || canRepeat()) && (x !== 'ov:notes' || (canPane('comments') && model.id)) && (x !== 'ov:ask' || (canPane('ask') && model.id)));
-            const k = k0.slice(0, 1).concat(canLayout() ? LAYOUTS.map((x) => 'ov:lay:' + x) : [], k0.slice(1));
-            const q = k.indexOf('ov:qr');
-            return model.can('download') && model.id ? k.slice(0, q).concat('ov:dl', k.slice(q)) : k;
+            const k0 = OVK.filter((x) => x !== 'ov:repeat' || canRepeat());
+            return k0.slice(0, 1).concat(canLayout() ? LAYOUTS.map((x) => 'ov:lay:' + x) : [], k0.slice(1));
         };
         // 0.1.24: the layout buttons show where the split may: Video while driving on and agreed (the setting's own
         // condition), a video on the player. A press is the setting changed (settings.onChange: the receiver, the size)
         const canLayout = () => !!model.id && settings.enabled('screen_split');
+        let layoutHere = false;   // (settings.onChange: the player's press, not the sheet's)
         function setLayout(side) {
             if (side === layoutNow()) return;
             log.info('screen split ' + side + ' (on the player)');
-            settings.set('screen_split', side);
+            if (settings.get('split_keep_map') !== (side === 'off')) settings.set('split_keep_map', side === 'off');   // (before: hello sees it)
+            layoutHere = true;
+            try { settings.set('screen_split', side); } finally { layoutHere = false; }
         }
         // the layout's picture in a box of 40 x 26 around (x, y): the screen's outline; the video's part with its triangle,
         // the map's part filled with a pin cut out of it (bg: the button's own color)
@@ -2155,13 +2136,12 @@ mgu.run({
             if (model.state === 'error') cv.text(fit(cv, translate('Error: ') + (model.error ? whole(model.error) : translate('playback stopped')), 28, bw, LIT), x0, SH - 54, 28, '#ff6b6b', LIT);
             if (barT) barT();
         }
-        let removeArmed = null;   // {id, t}: the player's Downloaded pressed once (ov:dl)
         function drawFull(cv) {
             const pl = cv.place, movie = moviePane(0, pl.w);
             // Draw controls and their hit areas in the same movie-local coordinates.
             const ratio = movie.w / pl.w, s = pl.scale * ratio;
             const FW = movie.w / s, SH = pl.h / s, dx = (movie.x - pl.ox) / pl.scale, dy = pl.oy / pl.scale;
-            let SW = FW;                                   // the video's part: all of it, or left of the side pane
+            const SW = FW;                                 // the video's part (0.1.25: no side pane beside it any more)
             cv.chrome = null;              // no header or bar composed over it (display.js present)
             // read: the page stays placed as the browsing pages (reaching down), so oy, and the targets with it, hold
             void cv.extra;
@@ -2170,11 +2150,8 @@ mgu.run({
             cv.xf(1, 0, 0).fillRect(0, 0, pl.w, pl.h, '#000000');
             seekBar = null;                                // (set again where this frame draws the bar)
             const pod = model.active() && noVideo();   // driving: podcast mode (no picture, big controls, always shown)
-            const pane = !pod && paneShown();
-            if (pane) SW = FW - PANE_W;
-            if (!pane) paneBody = null;                   // (shown: kept, pinned() reads it before drawPane places it again)
             picArea = pod ? null : { SW, s, origin: movie.x, ctls };        // double taps: the video player only (podcast mode has its big buttons)
-            pictures(cv, movie, 0, pl.h, videoShown && !noVideo(), pane ? Math.round(PANE_W * s) : 0);
+            pictures(cv, movie, 0, pl.h, videoShown && !noVideo());
             if (!overlay() && !pod) {
                 cv.xf(); ovKeys().forEach((k) => tg(0, 0, SW, SH, wake, k, 0, k === 'ov:bar' ? turnSeek : undefined));
                 picArea.ctls = [];                         // (hidden: those keys only wake it, no control under a tap)
@@ -2196,50 +2173,16 @@ mgu.run({
             cv.gradientRect(0, 0, SW, 160, [[0, '#160e28f5'], [1, '#160e2800']]);
             cv.fillRect(LX + 22, 8, Math.max(0, SW - LX - 44), 1, C.edge);
             cv.fillRect(LX + 22, 8, 100, 2, C.accent);
-            const bx = LX + 44, by = 52, topAt = cv.targets.length;
+            const bx = LX + 44, by = 52;
             ctl('ov:back', bx, by, 30, () => goBack(browse), (c) => cv.polyline([[bx + 5, by - 12], [bx - 7, by], [bx + 5, by + 12]], 5, c));
             const ch = model.channel || (model.item(model.id) || {}).channel;
-            // top right, Download (cap download), left of On phone: a press downloads the video; on one downloaded (or on its
-            // way), the first press asks "Press again to remove" for 5 s (as Sign out), the second removes it
+            // top right, the split screen at once (0.1.25: the row's only buttons; Download, Comments, Ask and On phone went):
+            // the whole screen | the map left | the map right, the one on in the accent. Each press area reaches from the top
+            // to below the row (the split draws all this at about 0.6)
             let tright = SW - 64;
-            if (model.id && model.can('download') && !model.live) {   // (a live broadcast: no file to keep)
-                const sv = model.saved(model.id), dlx = SW - 150 - 42 - cv.textWidth(translate('On phone'), 24, LIT) - 70;
-                const armed = !!removeArmed && removeArmed.id === model.id && !!sv && !sv.error;
-                const label = armed ? translate('Press again to remove') : !sv ? translate('Download') : sv.ready ? translate('Downloaded') : dlText(sv);
-                ctl('ov:dl', dlx, by, 30, () => {
-                    if (!sv || sv.error) { model.download(model.id, String(settings.get('quality') || 'auto')); return; }
-                    if (removeArmed) clearTimeout(removeArmed.t);
-                    if (armed) { removeArmed = null; model.remove(model.id); return; }
-                    const a = removeArmed = { id: model.id, t: setTimeout(() => { if (removeArmed === a) { removeArmed = null; dirty = true; } }, 5000) };
-                }, (c) => {
-                    if (sv && sv.ready) cv.polyline([[dlx - 12, by], [dlx - 3, by + 10], [dlx + 13, by - 9]], 5, c);
-                    else { cv.line(dlx, by - 15, dlx, by + 4, 4, c); cv.polyline([[dlx - 9, by - 5], [dlx, by + 5], [dlx + 9, by - 5]], 4, c); cv.roundRect(dlx - 13, by + 10, 26, 4, 2, c); }
-                    if (sv && !sv.ready && !sv.error && sv.pct > 0) cv.arc(dlx, by, 27, 31, 0, sv.pct * 3.6, C.accent, { round: true });
-                });
-                const lw = cv.textWidth(label, 24, LIT);
-                cv.text(label, dlx - 42, by + 9, 24, sv && sv.error ? '#ff8a80' : '#ffffff', Object.assign({}, LIT, { align: 'right' }));
-                tright = dlx - 42 - lw - 24;
-            }
-            // Comments and Ask use the accent color while their pane is open.
-            if (!model.can('download') || model.live) tright = SW - 150 - 42 - cv.textWidth(translate('On phone'), 24, LIT) - 24;
-            [['comments', 'ov:notes', 'Comments', (k, nx) => {
-                cv.strokeRoundRect(nx - 15, by - 14, 30, 22, 6, 3, k);
-                cv.polyline([[nx - 6, by + 8], [nx - 9, by + 16], [nx + 2, by + 8]], 3, k);
-            }], ['ask', 'ov:ask', 'Ask', (k, nx) => sparkle(cv, nx, by, 15, k)]].forEach(([m, key, label, glyph]) => {
-                if (!model.id || !canPane(m)) return;
-                const on = pane && paneMode === m, nx = tright - 30;
-                ctl(key, nx, by, 30, () => togglePane(m), (c) => glyph(on && c === C.text ? C.accent : c, nx));
-                if (pane) { tright = nx - 30 - 24; return; }   // (beside the pane: icons only, the title keeps room)
-                const nt = translate(label);
-                cv.text(nt, nx - 42, by + 9, 24, on ? C.accent : '#ffffff', Object.assign({}, LIT, { align: 'right' }));
-                tright = nx - 42 - cv.textWidth(nt, 24, LIT) - 24;
-            });
-            // (0.1.24) the split screen, here at once: the whole screen | the map left | the map right, the one on in the accent.
-            // Each press area reaches from the top to below the row (the split draws all this at about 0.6). Beside an open
-            // pane with Download's label the row has no room left: none there until it closes (the setting still has it)
             const SEG = 70, PH = 52, w0 = LAYOUTS.length * SEG;
-            if (canLayout() && tright - w0 - 5 >= LX + 96 + 60) {
-                const lx0 = tright - w0, ly0 = by - PH / 2, on0 = layoutNow();
+            if (canLayout()) {
+                const lx0 = SW - 27 - w0, ly0 = by - PH / 2, on0 = layoutNow();   // (its panel's right edge on the top line's end, SW - 22)
                 cutPanel(cv, lx0 - 5, ly0 - 5, w0 + 10, PH + 10, 10, C.overlay, C.violet, 2);
                 LAYOUTS.forEach((side, i) => {
                     const key = 'ov:lay:' + side, sx = lx0 + i * SEG, gx = sx + SEG / 2, on = side === on0, f = focusKey === key;
@@ -2252,40 +2195,21 @@ mgu.run({
                 });
                 tright = lx0 - 5 - 24;
             }
-            if (model.title) cv.text(fit(cv, model.title, 30, Math.min(SW - LX - 160, tright - LX - 96), LITB), LX + 96, by - 4, 30, '#ffffff', LITB);
-            if (ch) cv.text(fit(cv, ch, 22, Math.min(SW - LX - 300, tright - LX - 96), LIT), LX + 96, by + 30, 22, '#cccccc', LIT);
-            // top right, On phone: a QR code of the video's public link at this second
-            if (model.id) {
-                const px = SW - 150;
-                ctl('ov:qr', px, by, 30, () => { qrUntil = qrUntil > Date.now() ? 0 : Date.now() + 30000; qrAt = model.elapsed; }, (c) => {
-                    cv.strokeRoundRect(px - 10, by - 17, 20, 34, 4, 3, c); cv.fillRect(px - 4, by + 10, 8, 3, c);
-                });
-                cv.text(translate('On phone'), px - 42, by + 9, 24, '#ffffff', Object.assign({}, LIT, { align: 'right' }));
-            }
-            // laid out from the right, so declared out of order: the knob goes through them as they read, left to right
-            cv.targets.splice(topAt, Infinity, ...cv.targets.slice(topAt).sort((p, q) => p.x - q.x));
-            if (model.id && qrUntil > Date.now()) {
-                const url = 'https://youtu.be/' + model.id + (qrAt > 5000 && !model.live ? '?t=' + Math.floor(qrAt / 1000) : ''), mod = 8;   // a fixed code while it is scanned (a live: its link, no time)
-                const n = QR.encode(url).length, side = (n + 8) * mod, cw = side + 520, chh = side + 60, qx0 = cx - cw / 2, qy0 = cy - chh / 2;
-                cutPanel(cv, qx0, qy0, cw, chh, 22, C.overlay, C.violet, 2);
-                cv.fillRect(qx0 + 24, qy0 + 24, side + 12, side + 12, '#ffffff');
-                QR.draw(cv, url, qx0 + 30, qy0 + 30, mod);
-                cv.text(translate('Continue on your phone'), qx0 + side + 80, qy0 + chh / 2 - 20, 34, '#ffffff', LITB);
-                cv.text(translate('Scan with the camera to go on from ') + clock(qrAt), qx0 + side + 80, qy0 + chh / 2 + 24, 22, '#cccccc', LIT);
-                tg(qx0, qy0, cw, chh, () => { qrUntil = 0; wake(); }, 'ov:qrcard', 24);
-                cv.xf();
-                hmiIcons(cv);
-                return;
-            }
-            // middle left, Close: the video ends and the list shows again (mirrors Quality / Zoom on the right)
+            if (model.title) cv.text(fit(cv, model.title, 30, tright - LX - 96, LITB), LX + 96, by - 4, 30, '#ffffff', LITB);
+            if (ch) cv.text(fit(cv, ch, 22, tright - LX - 96, LIT), LX + 96, by + 30, 22, '#cccccc', LIT);
+            // 0.1.25: the middle row on seven slots one pitch apart around Play (cx): Close, Repeat, -10 s | Play | +10 s,
+            // Quality, Zoom. A control a video lacks (a live: no seeking; no Repeat) leaves its slot empty, the others stay
+            // put. The pitch shrinks only where the left slot would reach the HMI's back column (LX)
+            const pitch = Math.min(190, (cx - LX - 90) / 3), slotX = (k) => cx + k * pitch;
+            // Close: the video ends and the list shows again
             if (act) {
-                const kx = LX + (pane ? 100 : 150);
+                const kx = slotX(-3);
                 ctl('ov:close', kx, cy, 42, closeVideo, (c) => xGlyph(cv, kx, cy, 15, c));
                 cv.text(translate('Close'), kx, cy + 76, 22, '#dddddd', { literal: true, align: 'center' });
             }
             // Repeat uses the accent color while it is enabled.
-            if (model.id && live && canRepeat() && !pane) {   // (beside the pane: in the menu only)
-                const rx = LX + 330, on = repeatOn();
+            if (model.id && live && canRepeat()) {
+                const rx = slotX(-2), on = repeatOn();
                 ctl('ov:repeat', rx, cy, 42, toggleRepeat, (c) => repeatGlyph(cv, rx, cy, on && c === C.text ? C.accent : c));
                 cv.text(translate(on ? 'Repeat on' : 'Repeat'), rx, cy + 76, 22, on ? C.accent : '#dddddd', { literal: true, align: 'center' });
             }
@@ -2320,14 +2244,14 @@ mgu.run({
                     cv.quad([[x - 1 * dir, cy - 29], [x + 9 * dir, cy - 21], [x - 1 * dir, cy - 13], [x - 1 * dir, cy - 29]], c);
                     cv.text('10', x, cy + 7, 18, c, { literal: true, font: 'bold', align: 'center' });
                 }, skipBtn(dir));
-                if (!model.live) skip('ov:rw', cx - (pane ? 180 : 210), -1);   // (a live: no seeking)
+                if (!model.live) skip('ov:rw', slotX(-1), -1);   // (a live: no seeking)
                 ctl('ov:play', cx, cy, 58, () => model.toggle(), (c) => {
                     if (model.state === 'paused') tri(cv, cx + 5, cy, 46, c);
                     else { cv.roundRect(cx - 17, cy - 22, 12, 44, 3, c); cv.roundRect(cx + 5, cy - 22, 12, 44, 3, c); }
                 });
-                if (!model.live) skip('ov:ff', cx + (pane ? 180 : 210), 1);
+                if (!model.live) skip('ov:ff', slotX(1), 1);
                 // right: Video quality (a press takes the next one; the video starts again there) and zoom (fill crops)
-                const qv = String(settings.get('quality') || 'auto'), fl = settings.get('fill') !== false, qx = SW - (pane ? 260 : 330), zx = SW - (pane ? 110 : 150);
+                const qv = String(settings.get('quality') || 'auto'), fl = settings.get('fill') !== false, qx = slotX(2), zx = slotX(3);
                 ctl('ov:q', qx, cy, 42, () => { const q = QUALITIES[(QUALITIES.indexOf(qv) + 1) % QUALITIES.length]; settings.set('quality', q); model.quality(q); },
                     (c) => cv.text(qv === 'auto' ? translate('Auto') : qv + 'p', qx, cy + 8, 22, c, { literal: true, font: 'bold', align: 'center' }));
                 cv.text(translate('Quality'), qx, cy + 76, 22, '#dddddd', { literal: true, align: 'center' });
@@ -2393,260 +2317,8 @@ mgu.run({
                 cv.roundRect(hx, hy, tw, 64, 32, '#000000b0');
                 cv.text(t, hx + tw / 2, hy + 44, 34, '#ffffff', { literal: true, font: 'bold', align: 'center' });
             }
-            if (pane) drawPane(cv, SW, FW - SW, SH, tg, run, s, movie.x);
             if (barT) barT();
             hmiIcons(cv);
-        }
-        // the side pane at x0, w wide: its title and a close button, then its lines from paneTop (Ask: YouTube's "Ask
-        // Gemini" line under them); the knob turned on it or a finger moving it scrolls it, a tap on an error asks again
-        const PANE_W = 500, PANE_LINE = 34;   // (of the 1600 the overlay has: the controls close up beside it)
-        let paneMemo = { k: null, lines: [], anchor: -1 }, paneAnchor = -1, keyArmed = null, paneFrame = 0, paneVis = { first: 0, end: 0 };
-        // the controller on a group of the pane not shown whole: scrolled to its first line
-        function paneReveal(key) {
-            const ls = paneMemo.lines, a = ls.findIndex((l) => l.g && l.g.key === key);
-            if (a < 0) return;
-            let b = a;
-            while (b + 1 < ls.length && ls[b + 1].g === ls[a].g) b++;
-            if (a < paneVis.first || b >= paneVis.end) { paneTop = a; dirty = true; }
-        }   // keyArmed: Remove key pressed once (its timer)
-        function drawPane(cv, x0, w, SH, tg, run, s, origin) {
-            const id = model.id, ask = paneMode === 'ask';
-            if (!ask) model.loadNotes(id, 'comments');
-            else if (model.auth.state === 'signed_in') model.loadAsk(id);   // (free: YouTube's own suggested questions)
-            const a = ask && model.ask && model.ask.id === id ? model.ask : null, cm = !ask && model.notes && model.notes.id === id ? model.notes.comments : null;
-            cv.fillRect(x0, 0, w, SH, '#0f0f0ff4');
-            const head = ask ? (a && a.title) || 'Gemini' : translate('Comments') + (cm && cm.count ? '  ' + cm.count : '');
-            const hl = paragraph(cv, head, 24, w - 130).slice(0, 2);
-            hl.forEach((t, i) => cv.text(fit(cv, t, 24, w - 130, LIT), x0 + 24, (hl.length > 1 ? 42 : 58) + i * 32, 24, '#ffffff', LITB));
-            const kx = x0 + w - 50, kf = focusKey === 'ov:pclose';
-            cv.circle(kx, 50, 26, kf ? '#ffffff' : C.ph);
-            xGlyph(cv, kx, 50, 11, kf ? '#0f0f0f' : '#ffffff');
-            tg(kx - 32, 18, 64, 64, run(() => togglePane(paneMode)), 'ov:pclose', 32);
-            let y0 = 100;
-            const y1 = SH - (ask ? 70 : 16);
-            if (!ask) {   // the comments' order, YouTube's two pills (the one shown filled)
-                let px = x0 + 24;
-                [['top', 'Top'], ['new', 'Newest']].forEach(([k, label]) => {
-                    const t = translate(label), tw = cv.textWidth(t, 22, LIT) + 40, on = model.csort === k;
-                    if (focusKey === 'ov:sort:' + k) cv.strokeRoundRect(px - 5, 99, tw + 10, 54, 27, 3, '#ffffff');
-                    cv.roundRect(px, 104, tw, 44, 22, on ? '#f1f1f1' : '#3f3f3f');
-                    cv.text(t, px + tw / 2, 134, 22, on ? '#0f0f0f' : '#ffffff', { literal: true, align: 'center' });
-                    tg(px - 5, 99, tw + 10, 54, run(() => { if (model.sortComments(k)) paneTop = 0; }), 'ov:sort:' + k, 27);   // (the new list from its top)
-                    px += tw + 14;
-                });
-                y0 = 166;
-            }
-            if (ask) {   // "Ask Gemini", in YouTube's words (the account's language)
-                const f = a && a.foot.length ? a.foot : ['', 'Gemini'], t0 = f.length > 1 ? f[0] : '', t1 = f[f.length - 1];
-                const w0 = t0 ? cv.textWidth(t0, 22, LIT) : 0, tot = w0 + 32 + cv.textWidth(t1, 22, LITB), fx = x0 + Math.round((w - tot) / 2), fy = SH - 26;
-                cv.fillRect(x0 + 24, SH - 66, w - 48, 1, '#ffffff22');
-                if (t0) cv.text(t0, fx, fy, 22, C.dim, LIT);
-                sparkle(cv, fx + w0 + 13, fy - 8, 11, '#ffffff');
-                cv.text(t1, fx + w0 + 32, fy, 22, '#ffffff', LITB);
-            }
-            const lines = paneLines(cv, w - 60);
-            if (paneMemo.anchor !== paneAnchor) { paneAnchor = paneMemo.anchor; if (paneAnchor >= 0) paneTop = paneAnchor; }   // (a question asked: it and its answer in view)
-            let room = y1 - y0, last = lines.length;   // the last first line that still fills the pane
-            while (last > 0 && room - lines[last - 1].h >= 0) room -= lines[--last].h;
-            paneTop = Math.max(0, Math.min(paneTop, last));
-            // the lines that fit, then the groups they make (a card, a moment, a video, a chip): their place this frame
-            const vis = [], gs = [];
-            paneFrame++;
-            let end = paneTop;
-            for (let y = y0; end < lines.length && y + lines[end].h <= y1; y += lines[end++].h) vis.push([lines[end], y]);
-            paneVis = { first: paneTop, end };
-            vis.forEach(([l, y]) => {
-                const g = l.g;
-                if (!g) return;
-                if (g.f !== paneFrame) { g.f = paneFrame; g.ya = y; g.vn = 0; gs.push(g); }
-                g.yb = y + l.h; g.vn++;
-            });
-            const X = x0 + 24;
-            gs.forEach((g) => {
-                const gi = g.ind || 0;   // (a reply: indented under its comment)
-                if (g.card) cv.roundRect(x0 + 16 + gi, g.ya, w - 40 - gi, g.yb - g.ya, 16, gi ? '#1e1e1e' : C.ph);
-                if (g.key && !g.chip && focusKey === g.key) cv.strokeRoundRect(x0 + 12 + gi, g.ya - 2, w - 32 - gi, g.yb - g.ya + 4, 18, 3, '#ffffff');
-                if (g.thumb && g.vn === g.n) {   // a video card's picture, once the whole card shows (a picture is never cut)
-                    const th = model.thumbs[g.thumb];
-                    if (!th) model.wantThumb(g.thumb);
-                    const pid = th && cv.place ? slot(g.thumb, th) : null;
-                    if (pid) cv.picture(pid, X + 4, g.ya + 12, 144, 81, 10); else cv.roundRect(X + 4, g.ya + 12, 144, 81, 10, '#3f3f3f');
-                }
-            });
-            vis.forEach(([l, y]) => {
-                if (l.pill) {   // a suggested question (outlined, white while the controller is on it), the one asked (filled), Remove key
-                    const f = l.g && focusKey === l.g.key, tw = Math.max(cv.textWidth(l.t, 22, LIT), l.t2 ? cv.textWidth(l.t2, 22, LIT) : 0) + 44, px = x0 + w - 36 - tw, py = y + 6, ph = l.h - 12;
-                    if (f) cv.roundRect(px, py, tw, ph, Math.min(ph / 2, 25), '#ffffff');
-                    else if (l.pill === 'fill') cv.roundRect(px, py, tw, ph, Math.min(ph / 2, 25), '#3f3f3f');
-                    else cv.strokeRoundRect(px, py, tw, ph, Math.min(ph / 2, 25), 2, '#ffffffaa');
-                    const tc = f ? '#0f0f0f' : '#ffffff', tl = { literal: true, align: 'center' };
-                    if (l.t2) { cv.text(l.t, px + tw / 2, py + 33, 22, tc, tl); cv.text(l.t2, px + tw / 2, py + 63, 22, tc, tl); } else cv.text(l.t, px + tw / 2, py + ph / 2 + 8, 22, tc, tl);
-                    return;
-                }
-                if (l.av) {   // a comment's author: their picture, else a round initial (while it comes, or with none)
-                    const cx = X + l.avx, th = l.avp ? model.avatars[l.avp] : null;
-                    if (l.avp && !th) model.wantAvatar(l.avp);
-                    const pid = th && cv.place ? slot('av:' + l.avp, th) : null;
-                    if (pid) cv.picture(pid, cx - 17, y + 3, 34, 34, 17);
-                    else {
-                        cv.circle(cx, y + 20, 17, l.avc);
-                        cv.text(l.av, cx, y + 28, 20, '#ffffff', { literal: true, font: 'bold', align: 'center' });
-                    }
-                }
-                if (l.info) { cv.strokeRoundRect(X, y + 7, 22, 22, 11, 2, C.dim); cv.text('i', X + 11, y + 25, 16, C.dim, { literal: true, font: 'bold', align: 'center' }); }
-                if (l.ts) cv.text(l.ts, X, y + l.size + 4, l.size, C.accent, LITB);
-                if (l.t) cv.text(l.t, X + (l.ind || 0), y + l.size + 4, l.size, l.c, l.b ? LITB : LIT);
-                if (l.rep) cv.text(l.rep, X + (l.ind || 0) + (l.t ? cv.textWidth(l.t, l.size, LIT) + 24 : 0), y + l.size + 4, l.size, '#3ea6ff', LITB);   // (a tap opens them)
-            });
-            if (last > 0) {   // where it is: a thin bar on the right
-                const th = y1 - y0, kh = Math.max(40, th * (lines.length - last) / lines.length);
-                cv.roundRect(x0 + w - 10, y0 + (th - kh) * paneTop / last, 4, kh, 2, '#ffffff55');
-            }
-            // the knob goes group to group: the nearest one above and below the shown lines are thin targets at the
-            // edges (focused or pressed, they scroll into view: onPageFocus), so turning walks the whole pane
-            const keyed = lines.some((l) => l.g && l.g.key), near = (from, to, step) => { for (let i = from; i !== to; i += step) if (lines[i].g && lines[i].g.key && gs.indexOf(lines[i].g) < 0) return lines[i].g.key; return null; };
-            const above = keyed && near(paneTop - 1, -1, -1), below = keyed && near(end, lines.length, 1);
-            if (above) tg(x0, y0, w, 8, run(() => paneReveal(above)), above, 0);
-            gs.forEach((g) => { if (g.key) tg(x0, g.ya, w, g.yb - g.ya, run(g.tap || (() => {})), g.key, 16); });   // (before the pane's own: a tap finds them first)
-            if (below) tg(x0, y1 - 8, w, 8, run(() => paneReveal(below)), below, 0);
-            const retry = ask ? a && a.error && a.error !== 'signin' && a.error !== 'noask' && (() => model.loadAsk(id, true)) : cm && cm.error && (() => model.loadNotes(id, 'comments', true));
-            tg(x0, y0, w, y1 - y0, run(() => { if (retry) retry(); }), 'ov:pane', 0, keyed ? undefined : (d) => { paneTop += d * 3; wake(); });
-            paneBody = { x0, x1: x0 + w, y0, y1, s, origin };
-        }
-        // Gemini's four-pointed star (the Ask button, the "Ask Gemini" line): two thin diamonds
-        function sparkle(cv, x, y, r, c) {
-            const q = r * 0.3;
-            cv.quad([[x, y - r], [x + q, y], [x, y + r], [x - q, y]], c);
-            cv.quad([[x - r, y], [x, y - q], [x + r, y], [x, y + q]], c);
-        }
-        // the pane's lines {t, size, c (colour), b (bold), ind (indent), h (height), g (its group: card, tap, key), pill,
-        // ts (a moment's time), av/avc (an initial), info}, wrapped to maxW; kept while nothing it shows changed
-        // (paragraph() measures every word). anchor: the last question asked's line (scrolled to once)
-        const SUM_ERR = { badkey: 'Gemini refused the key: paste a new one on the Phone remote page', quota: 'The Gemini key has no free quota left for now: try again later',
-            failed: 'Gemini could not sum up this video - tap to try again', noask: 'YouTube does not offer a summary for this video', offline: 'No connection - tap to try again' };
-        function paneLines(cv, maxW) {
-            const id = model.id, ask = paneMode === 'ask', signedIn = model.auth.state === 'signed_in';
-            const n = model.notes && model.notes.id === id ? model.notes : null, cm = n && n.comments, sm = n && n.summary;
-            const a = ask && model.ask && model.ask.id === id ? model.ask : null;
-            const key = JSON.stringify([paneMode, id, maxW, model.gemini, signedIn, !!keyArmed, ask
-                ? [a && [a.loading, a.error, a.note, a.chips, a.turns.map((t) => [t.q, t.loading, t.error, t.blocks.length])], sm && [sm.loading, sm.error, sm.text.length]]
-                : cm && [cm.loading, cm.error, cm.items.length, model.csort, model.replies && [model.replies.c, model.replies.loading, model.replies.error, model.replies.items.length]]]);
-            if (paneMemo.k === key) return paneMemo.lines;
-            const out = [];
-            let anchor = -1, gid = 0;   // gid: each group's own number in its key (a moment or a video can come twice)
-            const gap = (h) => out.push({ t: '', h: h || 14 });
-            const para = (text, size, c, o) => {
-                const ind = (o && o.ind) || 0;
-                paragraph(cv, text, size, maxW - ind).forEach((t, i) => out.push(Object.assign({ t: fit(cv, t, size, maxW - ind, LIT), size, c, h: Math.round(size * 1.4) }, o || {}, i && o && o.info ? { info: false } : {})));
-            };
-            const say = (k) => para(translate(k), 24, C.dim);
-            const pill = (t, g, kind) => {   // up to two lines (a question is read before it is asked)
-                const ls = paragraph(cv, t, 22, maxW - 80), two = ls.length > 1;
-                out.push({ t: fit(cv, ls[0] || t, 22, maxW - 80, LIT), t2: two ? fit(cv, ls.length > 2 ? ls[1] + ' …' : ls[1], 22, maxW - 80, LIT) : '', pill: kind || 'line', h: two ? 92 : 62, g: g && Object.assign({ chip: true }, g) });
-            };
-            // Gemini's text: paragraphs and "- " points, each a place the knob stops on (5 lines at most: a long answer
-            // is read turn by turn)
-            const text = (s) => s.split('\n').forEach((l) => {
-                if (!l.trim()) return gap();
-                const pt = /^\s*[-*] /.test(l), ls = paragraph(cv, l.replace(/^\s*[-*] /, '').replace(/\*\*/g, ''), 24, maxW - (pt ? 28 : 0));
-                let g = null;
-                ls.forEach((t, i) => {
-                    if (i % 5 === 0) g = { key: 'ov:t:' + gid++ };
-                    out.push({ t: (pt && !i ? '•  ' : '') + fit(cv, t, 24, maxW - (pt ? 28 : 0), LIT), ind: pt && i ? 28 : 0, size: 24, c: pt ? C.text : '#ffffff', h: 34, g });
-                });
-            });
-            const asked = (q) => { gap(6); anchor = out.length; pill(q, null, 'fill'); };
-            const answer = (bs) => bs.forEach((b) => {
-                if (b.videos) {   // suggested videos: a card each, a tap plays it
-                    return b.videos.forEach((v) => {   // its picture on the left (drawPane), title, channel, views and age
-                        const g = { card: true, tap: () => play(v.id, v), key: 'ov:vid:' + gid++ + ':' + v.id, thumb: v.id };   // (no list: the queue stays the one it came from)
-                        const TX = 160, tw = maxW - TX - 8, ls = [{ t: '', h: 12, g }];
-                        paragraph(cv, v.title || v.id, 22, tw).slice(0, 2).forEach((t) => ls.push({ t: fit(cv, t, 22, tw, LIT), size: 22, c: '#ffffff', b: true, ind: TX, h: 30, g }));
-                        const meta = [(Array.isArray(v.meta) ? v.meta : []).filter((s) => typeof s === 'string' && s).join(' • '), v.duration_s ? clock(v.duration_s * 1000) : ''].filter(Boolean).join('  ·  ');
-                        [v.channel, meta].forEach((s) => { if (s) ls.push({ t: fit(cv, s, 20, tw, LIT), size: 20, c: C.dim, ind: TX, h: 28, g }); });
-                        const hh = ls.reduce((n, l) => n + l.h, 0);
-                        ls.push({ t: '', h: Math.max(12, 105 - hh), g });   // (the picture's 81 px and its margins)
-                        g.n = ls.length;
-                        out.push(...ls); gap(10);
-                    });
-                }
-                if (typeof b.ms !== 'number') return text(b.text), gap(8);
-                // a moment of the video: its time (pink), a tap goes there
-                const g = { tap: () => model.seekTo(b.ms), key: 'ov:seek:' + gid++ + ':' + b.ms }, ts = b.ts || clock(b.ms), tw = cv.textWidth(ts, 24, LITB) + 14;
-                paragraph(cv, b.text.replace(/\*\*/g, ''), 24, maxW - tw).forEach((t, i) => out.push({ t: fit(cv, t, 24, maxW - tw, LIT), ts: i ? '' : ts, size: 24, c: C.text, ind: tw, h: 34, g }));
-                gap(12);
-            });
-            if (ask) {
-                const own = model.can('ask') && signedIn && !(a && (a.error === 'signin' || a.error === 'noask'));
-                if (own) {   // YouTube's Ask: its warning, the questions asked and their answers, then its suggested questions
-                    if (!a || a.loading) say('Gemini is watching the video...');
-                    else if (a.error) say(SUM_ERR[a.error] || SUM_ERR.offline);
-                    else {
-                        if (a.note) para(a.note, 20, C.dim, { ind: 32, info: true });
-                        a.turns.forEach((t) => {
-                            asked(t.q);
-                            if (t.loading) say('Gemini is watching the video...');
-                            else if (t.error) say(t.error === 'offline' ? SUM_ERR.offline : 'Gemini could not answer - ask again');
-                            else answer(t.blocks);
-                        });
-                        gap(6);
-                        a.chips.slice(0, a.turns.length ? 3 : 5).forEach((q, i) => pill(q, { tap: () => model.askChip(i), key: 'ov:chip:' + i }));
-                    }
-                } else {   // no account (or no Ask for this video): the summary on the user's own Gemini key, if any
-                    if (a && a.error === 'noask') say(SUM_ERR.noask);
-                    if (!model.gemini || !model.can('summary')) { if (!(a && a.error === 'noask')) say('Sign in to YouTube (in the menu) and Gemini sums up each video here, as in the YouTube app. Without an account: a free Gemini API key (aistudio.google.com/apikey) pasted on the Phone remote page.'); }
-                    else {
-                        const q = translate('Summarize the video');
-                        if (sm) {
-                            asked(q);
-                            if (sm.loading) say('Gemini is watching the video...');
-                            else if (sm.error) say(SUM_ERR[sm.error] || SUM_ERR.failed);
-                            else text(sm.text);
-                        }
-                        gap(6);
-                        if (!sm || (sm.error && sm.error !== 'nokey' && sm.error !== 'noask')) pill(q, { tap: () => model.loadNotes(id, 'summary', true), key: 'ov:chip:sum' });
-                        // Remove key (a key is the user's own: the car forgets it), pressed twice
-                        pill(translate(keyArmed ? 'Press again to remove' : 'Remove key'), { tap: () => {
-                            const armed = !!keyArmed;
-                            clearTimeout(keyArmed);
-                            if (armed) { keyArmed = null; model.removeGeminiKey(); return; }
-                            const t = keyArmed = setTimeout(() => { if (keyArmed === t) { keyArmed = null; dirty = true; } }, 5000);
-                        }, key: 'ov:pkey' });
-                    }
-                }
-            } else if (!cm || cm.loading) say('Loading comments...');
-            else if (cm.error) say('The comments could not be loaded - tap to try again');
-            else if (!cm.items.length) say('No comments');
-            else cm.items.forEach((x, n) => {   // a card each; a tap on one with replies opens them under it (again: closes them)
-                const rs = model.replies, open = !!x.i && !!rs && rs.id === id && rs.c === x.i;
-                if (open) anchor = out.length;   // (opened: it goes to the top, its replies under it in view)
-                const g = card(x, 'ov:cm:' + n, 0, x.i && x.r && x.r !== '0' ? () => model.openReplies(x.i) : null);
-                if (!open) return;
-                if (rs.loading || rs.error) {   // in its card: a tap there asks again (none: closes)
-                    out.pop();
-                    para(translate(rs.loading ? 'Loading replies...' : rs.error === 'none' ? 'No replies' : 'The replies could not be loaded - tap to try again'), 22, C.dim, { ind: 56, g });
-                    out.push({ t: '', h: 10, g }); gap(12);
-                }
-                else rs.items.forEach((y, k) => card(y, 'ov:rp:' + n + ':' + k, 40, () => model.openReplies(x.i)));
-            });
-            // a comment (or a reply, ind px in): the author's picture or initial, name and when, the text, likes (replies)
-            function card(x, key, ind, tap) {
-                const g = { card: true, key, ind, tap }, IN = 16 + ind, name = x.a.replace(/^@/, '');
-                let hue = 0;
-                for (const ch of name) hue = (hue * 31 + ch.charCodeAt(0)) >>> 0;
-                const ini = (Array.from(name).find((ch) => /[0-9]/.test(ch) || ch.toLowerCase() !== ch.toUpperCase()) || name.charAt(0) || '?').toUpperCase();   // (Node 8: no \p{L})
-                out.push({ t: '', h: 12, g });
-                out.push({ t: fit(cv, x.a + (x.w ? '  ·  ' + x.w : ''), 20, maxW - IN - 64, LIT), size: 20, c: C.dim, b: true, ind: IN + 46, h: 40, g, av: ini, avc: HUES[hue % HUES.length], avx: IN + 18, avp: x.p || '' });
-                const ls = [];
-                x.t.split('\n').forEach((p) => { if (p.trim()) paragraph(cv, p, 22, maxW - IN - 16).forEach((t) => ls.push(t)); });
-                ls.slice(0, 8).forEach((t, i) => out.push({ t: fit(cv, i === 7 && ls.length > 8 ? t + ' …' : t, 22, maxW - IN - 16, LIT), size: 22, c: '#ffffff', ind: IN, h: 31, g }));
-                const likes = x.l && x.l !== '0' ? message('{count} likes', { count: x.l }) : '', reps = !ind && x.r && x.r !== '0' ? message('{count} replies', { count: x.r }) : '';
-                if (likes || reps) out.push({ t: likes, rep: reps, size: 20, c: C.dim, ind: IN, h: 36, g });
-                out.push({ t: '', h: 10, g }); gap(12);
-                return g;
-            }
-            paneMemo = { k: key, lines: out, anchor };
-            return out;
         }
         // the HMI's home and back arrow column: its taps stay the HMI's, but no black hole over the video;
         // the same two icons where the HMI has them (screen px), on the scrim
@@ -2669,7 +2341,7 @@ mgu.run({
             if (!focusKey || !cv.own || !ctx.focus) return;
             const ks = cv.targets.map((x) => x.key), ask = fresh && /^(risk|logs|clock)$/.test(mode) && ks.indexOf(SAFE[mode]) >= 0;
             if (!ks.length || (ks.indexOf(focusKey) >= 0 && !ask)) return;
-            const k = [/^ov:(chip|seek|vid|t|cm|rp|sort):|^ov:pkey$/.test(focusKey) && 'ov:pane', SAFE[mode], backKey[mode]].find((x) => x && ks.indexOf(x) >= 0)
+            const k = [SAFE[mode], backKey[mode]].find((x) => x && ks.indexOf(x) >= 0)
                 || ks.find((x) => !/^rail:|:[<>]$|^risk:ok$|^logs:send$/.test(x)) || (ks.indexOf('rail:' + railSel()) >= 0 ? 'rail:' + railSel() : ks[0]);
             focusKey = k;
             setImmediate(() => ctx.focus(k));
@@ -2736,7 +2408,9 @@ mgu.run({
         }
         if (settings.onChange) settings.onChange((key) => {
             if (key === 'screen_split' || key === 'video_driving' || key === 'video_driving_agreed') {
-                const wantsMap = !!splitLayout();
+                // the sheet's Off: the split is no longer used, the receiver goes too (the player's whole screen keeps it)
+                if (key === 'screen_split' && !layoutHere && settings.get('screen_split') === 'off' && settings.get('split_keep_map') === true) settings.set('split_keep_map', false);
+                const wantsMap = mapWanted();
                 if (model.hi.splitMap !== wantsMap) {
                     model.hi = hello();
                     helloSent = JSON.stringify(model.hi);
