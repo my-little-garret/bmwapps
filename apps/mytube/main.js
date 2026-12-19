@@ -132,9 +132,10 @@ function mapDiag(line) {
 // yet: the probe's code says what the car offers), hello (connected), live (a message received). g: what to draw.
 const GUIDE = process.env.MGU_YT_GUIDE || '/run/driveview-d/guide';
 const MAP_ASPECT = 1088 / 480;                            // the cluster map's picture (Maps on cluster): the bands above and below it are free
-// 0.1.26: one of the player's split screen buttons (top right), in the car screen's pixels in both layouts (about 12.7 x 9.1 mm
-// on its 1920 x 720 panel): a finger's size; 0.1.25's were 84 x 62 on the whole screen, 42 x 31 in the split
-const LAYOUT_PX = { w: 100, h: 72 };
+// 0.1.26: one of the player's split screen buttons (top right), in the car screen's pixels in both layouts; 0.1.25's were
+// 84 x 62 on the whole screen, 42 x 31 in the split. 0.1.27: 65 % of 0.1.26's 100 x 72 (too big, the car): about 8.3 x 6.0 mm
+// on its 1920 x 720 panel; each press area still reaches from the top to below the row
+const LAYOUT_PX = { w: 65, h: 47 };
 const GUIDE_STR = (v) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 160) : undefined);
 const GUIDE_NUM = (v, lo, hi) => (typeof v === 'number' && isFinite(v) && v >= lo && v <= hi ? v : undefined);
 function guideMan(m) {

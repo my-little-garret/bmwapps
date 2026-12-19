@@ -859,17 +859,19 @@ async function appFrames() {
             const sx = (t) => t.x * pl.scale + pl.ox, ev2 = (v) => Math.min(2048, Math.max(16, Math.round(v / 2) * 2));
             const FULL = ev2(pl.w) + 'x' + ev2(pl.h), HALF = ev2(pl.w / 2) + 'x' + ev2(pl.h), rects = () => d.cmds('rect').map((x) => x.rect);
             ['off', 'map-left', 'map-right'].forEach((side) => assert.ok(lay(side) && sx(lay(side)) >= half, side + ': on the movie side: ' + keys()));
-            assert.ok(lay('off').x + lay('off').w <= lay('map-left').x && lay('map-left').x + lay('map-left').w <= lay('map-right').x, 'whole | map left | map right');
+            // (0.1.27: 65 / s px each, the sums within float rounding)
+            assert.ok(lay('off').x + lay('off').w <= lay('map-left').x + 1e-6 && lay('map-left').x + lay('map-left').w <= lay('map-right').x + 1e-6, 'whole | map left | map right');
             {   // (0.1.25) the top row: Back, then only these three, at its right end (no Download, Comments, Ask, On phone)
                 const top = disp.pageTargets.filter((t) => t.y < lay('off').y + lay('off').h && t.w < 300).map((t) => t.key);
                 assert.deepStrictEqual(top, ['ov:back', 'ov:lay:off', 'ov:lay:map-left', 'ov:lay:map-right'], 'the top row');
                 const back = sx(disp.pageTargets.find((t) => t.key === 'ov:back')), end = sx(lay('map-right')) + lay('map-right').w * pl.scale;
                 assert.ok(end > pl.w - 60 && end <= pl.w && back >= half && back < half + 120, 'Back at the video\'s left end, the three at its right end (screen px): ' + back + ' ' + end);
             }
-            // (0.1.26) a finger's size in the split too (LAYOUT_PX): 0.1.25's were half the whole screen's, 42 px wide (the car)
+            // (0.1.26) the same size in the split as on the whole screen (LAYOUT_PX): 0.1.25's were half the whole screen's, 42 px
+            // wide (the car); (0.1.27) 65 x 47, 65 % of 0.1.26's 100 x 72 (too big, the car); the press area at least the button
             const sized = (where) => ['off', 'map-left', 'map-right'].forEach((side) => {
                 const w = lay(side).w * pl.scale, h = lay(side).h * pl.scale;
-                assert.ok(Math.abs(w - 100) < 1.5 && h >= 72, where + ': ' + side + ' ' + w.toFixed(1) + ' x ' + h.toFixed(1) + ' screen px');
+                assert.ok(Math.abs(w - 65) < 1.5 && h >= 47, where + ': ' + side + ' ' + w.toFixed(1) + ' x ' + h.toFixed(1) + ' screen px');
             });
             sized('the split');
             assert.deepStrictEqual(rects(), [], 'no cap rect: no size said');
