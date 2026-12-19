@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Host stand-in for src/decoder_msdk.h, for test/map_receiver_test.sh (on the include path ahead
  * of src/). Like the unit's decoder it decodes nothing before an SPS, then gives one picture of the
- * requested size for every access unit with a slice. FAKE_DECODER_INIT_FAIL=1: init fails. */
+ * requested size for every access unit with a slice. FAKE_DECODER_INIT_FAIL=1: init fails.
+ * FAKE_DECODE_STALL_MS=N: the second access unit takes N ms (the GPU held up by another decoder). */
 #ifndef WOC_DECODER_MSDK_H
 #define WOC_DECODER_MSDK_H
 
 #include <stddef.h>
 #include <stdint.h>
+#include <chrono>
 #include <cstdlib>
 #include <functional>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -45,6 +48,8 @@ public:
             started_ |= type == 7;
             slice |= type == 1 || type == 5;
         }
+        if (++fed_ == 2 && std::getenv("FAKE_DECODE_STALL_MS"))
+            std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(std::getenv("FAKE_DECODE_STALL_MS"))));
         if (started_ && slice) {
             VideoFrame f{w_, h_, 0, -1, y_.data(), uv_.data(), w_};
             cb(f);
@@ -54,6 +59,7 @@ public:
 
 private:
     uint32_t w_ = 0, h_ = 0;
+    unsigned fed_ = 0;
     bool started_ = false;
     std::vector<uint8_t> y_, uv_;
 };

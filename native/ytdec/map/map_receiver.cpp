@@ -14,10 +14,20 @@
 // the cluster coding (KI_KOMBI_VARIANT; 9 and 10 stream the cluster map as stock, 7 only with the
 // Maps on cluster patch) and waze-on-cluster's own AVB join and packet count (its probe.txt), so a
 // phone that sends nothing and a stream only this receiver misses can be told apart on the screen.
+//
+// MyTube 0.1.26 (service 0.1.20): the packets wait in a queue of about 4 s (packet_queue.h), not a
+// socketpair that held a fifth of a second, so a decode held up while the movie's decoder restarts on
+// the same GPU loses nothing; a loss, or a join after the stream's start, asks the phone for a keyframe
+// through Maps on cluster's CarPlay hook (keyframe_ask.h), so smudges clear and a late join shows the map
+// without a reconnect. The line adds the losses (lost= packets missing by sequence number, drop= of them
+// dropped by the queue), the requests (kf=, off: no request folder) and what Maps on cluster's own map
+// on the cluster does (wocmap= its state, wocwhy= why, from its status.json; wocver= its version).
 #include "avb_source.h"
 #include "rtp_h264.h"
 #include "decoder_msdk.h"
 #include "mgvf.h"
+#include "packet_queue.h"
+#include "keyframe_ask.h"
 
 #include <algorithm>
 #include <chrono>
@@ -48,6 +58,13 @@ namespace {
 #endif
 #ifndef MAP_WOC_DIR
 #define MAP_WOC_DIR "/run/waze-on-cluster"
+#endif
+// Maps on cluster 0.16.10+: the folder its render makes, which carplay's hook watches for a request.
+#ifndef MAP_KEYFRAME_DIR
+#define MAP_KEYFRAME_DIR MAP_WOC_DIR "/keyframe"
+#endif
+#ifndef MAP_WOC_COMPONENT
+#define MAP_WOC_COMPONENT "/var/opt/waze-on-cluster/current/component.json"
 #endif
 constexpr char output[] = MAP_OUTPUT;
 // driveview-d's RuntimeDirectory (root, 0755): the app reads it, only its owner (root) writes it.
@@ -147,6 +164,100 @@ std::string woc_state(uint64_t *packets)
     if (p.compare(0, 13, "avb: disabled") == 0) return "avboff";
     return "other";
 }
+
+// A string value of a top-level key ("key": "value", spaces allowed around the colon: status.json has
+// none, a component.json has them), up to the next quote (no escaped quote matters here), or "".
+std::string json_str(const std::string &j, const char *key)
+{
+    const std::string k = std::string("\"") + key + "\"";
+    for (size_t a = j.find(k); a != std::string::npos; a = j.find(k, a + 1)) {
+        size_t i = a + k.size();
+        while (i < j.size() && (j[i] == ' ' || j[i] == '\t')) ++i;
+        if (i >= j.size() || j[i] != ':') continue;
+        ++i;
+        while (i < j.size() && (j[i] == ' ' || j[i] == '\t')) ++i;
+        if (i >= j.size() || j[i] != '"') continue;
+        const size_t b = j.find('"', i + 1);
+        return b == std::string::npos ? "" : j.substr(i + 1, b - i - 1);
+    }
+    return "";
+}
+
+// What Maps on cluster does with the map on the cluster, from its status.json (main.cpp status_line,
+// map_feed.cpp status): its state (showing, idle, starting, frozen, error, off; "none": no file) and why
+// as a code (its reason is free text): bmw-route (BMW's own route takes the map off), cluster-off (the
+// app's cluster switch), alert, stock-slot, app-slot (the slot held by a warning, the stock map, another
+// app), frozen, host-hidden (an app that hosts the map hides it), lost (its stream lost), waiting (a blank
+// picture: no navigation view yet), no-renderer, none (no reason given) or other.
+std::string woc_map(std::string *why)
+{
+    const std::string j = slurp(MAP_WOC_DIR "/status.json", 8192);
+    *why = "none";
+    if (j.empty()) return "none";
+    std::string state = json_str(j, "state");
+    bool ok = !state.empty() && state.size() <= 16;
+    for (char c : state) ok = ok && c >= 'a' && c <= 'z';
+    if (!ok) return "?";
+    const std::string r = json_str(j, "reason");
+    const auto has = [&](const char *s) { return r.find(s) != std::string::npos; };
+    if (j.find("\"bmw_route\":1") != std::string::npos) *why = "bmw-route";
+    else if (j.find("\"cluster\":0") != std::string::npos) *why = "cluster-off";
+    else if (r.empty()) *why = "none";
+    else if (has("alert")) *why = "alert";
+    else if (has("stock map")) *why = "stock-slot";
+    else if (has("another app")) *why = "app-slot";
+    else if (has("froze")) *why = "frozen";
+    else if (has("hidden by the app")) *why = "host-hidden";
+    else if (has("lost") || has("Lost")) *why = "lost";
+    else if (has("renderer")) *why = "no-renderer";
+    else if (has("aiting")) *why = "waiting";
+    else *why = "other";
+    return state;
+}
+
+// Maps on cluster's version (its component.json), or "?".
+std::string woc_version()
+{
+    const std::string j = slurp(MAP_WOC_COMPONENT, 16384);
+    const std::string v = json_str(j, "version");
+    bool ok = !v.empty() && v.size() <= 16;
+    for (char c : v) ok = ok && ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || c == '.' || c == '-');
+    return ok ? v : "?";
+}
+
+// Whether the keyframe request's folder is there: a real folder of this process's owner (root on the
+// unit; Maps on cluster's render, root, makes it).
+bool keyframe_folder()
+{
+    struct stat st;
+    return lstat(MAP_KEYFRAME_DIR, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == geteuid();
+}
+
+// A request carplay's hook reads ("keyframe <seq>"), written whole and renamed into place as Maps on
+// cluster's render writes its own (keyframe_ask.cpp write_request), from a temporary name of our own.
+// MyTube's numbers start at 900000001, so carplay's journal tells them from the render's.
+bool ask_keyframe(uint64_t seq, std::string *err)
+{
+    static const char tmp[] = MAP_KEYFRAME_DIR "/.mytube-request.tmp";
+    static const char path[] = MAP_KEYFRAME_DIR "/request";
+    if (!keyframe_folder()) { *err = "no folder " MAP_KEYFRAME_DIR; return false; }
+    const std::string text = "keyframe " + std::to_string(900000000ULL + seq) + "\n";
+    const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (fd < 0) { *err = std::string(tmp) + ": " + std::strerror(errno); return false; }
+    const bool wrote = fchmod(fd, 0644) == 0 && write(fd, text.data(), text.size()) == (ssize_t)text.size();
+    const int werr = errno;
+    if (close(fd) != 0 || !wrote) {
+        *err = std::string(tmp) + ": " + std::strerror(wrote ? errno : werr);
+        unlink(tmp);
+        return false;
+    }
+    if (rename(tmp, path) != 0) {
+        *err = std::string(path) + ": " + std::strerror(errno);
+        unlink(tmp);
+        return false;
+    }
+    return true;
+}
 }
 
 int main()
@@ -154,13 +265,7 @@ int main()
     std::signal(SIGTERM, stop);
     std::signal(SIGINT, stop);
     report("state=starting");
-    int queue[2];
-    if (socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, queue) < 0) {
-        report("state=queue-failed");
-        return 1;
-    }
-    int capacity = 512 * 1024;
-    setsockopt(queue[1], SOL_SOCKET, SO_SNDBUF, &capacity, sizeof capacity);
+    mytube::PacketQueue queue;
     woc::AvbSource source;
     woc::RtpH264 rtp;
     woc::Decoder decoder;
@@ -174,7 +279,7 @@ int main()
     const auto join = [&]() {
         std::string e;
         joined = source.start("media_transport.avb_streaming.15", [&](const uint8_t *p, size_t n) {
-            if (n <= 65535) send(queue[1], p, n, MSG_DONTWAIT | MSG_NOSIGNAL);
+            if (n <= 65535) queue.push(p, n);
         }, &e);
         if (!joined && e != joinError) std::fprintf(stderr, "%s (retrying every second)\n", e.c_str());
         joinError = joined ? std::string() : e;
@@ -189,10 +294,29 @@ int main()
     bool live = false, streamSps = false;
     uint64_t frameCount = 0, decodeErrors = 0;
     bool sps = false, pps = false, idr = false;
-    std::string lastStatus, coding = cluster_coding(), woc;
+    std::string lastStatus, coding = cluster_coding(), woc, wocMap = "none", wocWhy = "none", wocVer = "?";
     uint64_t wocPackets = 0;
     auto nextProbe = Clock::now();
     const char *failure = "poll-failed";
+    // A loss since the last keyframe (keyframe_ask.h): from when, and the requests it led to.
+    bool damaged = false, kfFolder = keyframe_folder();
+    Clock::time_point damagedAt;
+    mytube::KeyframeAsk keyframes;
+    const auto t0 = Clock::now();
+    const auto msOf = [&](Clock::time_point t) { return (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(t - t0).count(); };
+    uint64_t lostPackets = 0;
+    bool firstOfStream = false;
+    rtp.on_gap = [&](const woc::RtpH264::Gap &g) {
+        if (firstOfStream) return;   // a new stream's numbers (after silence: the phone again), not a loss
+        lostPackets += g.lost;
+        if (!damaged) damagedAt = Clock::now();
+        damaged = true;
+        static auto lastSaid = Clock::now() - std::chrono::minutes(1);
+        if (Clock::now() - lastSaid >= std::chrono::seconds(10)) {
+            std::fprintf(stderr, "map: %u packets lost (expected %u, got %u)\n", g.lost, g.expected, g.got);
+            lastSaid = Clock::now();
+        }
+    };
     const auto picture = [&](const woc::VideoFrame &f) {
         if (!f.y || !f.uv || f.w != width || f.h != height) return;
         if (!ready && !frames.open(output, width, height, 3, &err, &warning)) {
@@ -216,6 +340,7 @@ int main()
             streamSps |= type == 7;
             pps |= type == 8;
             idr |= type == 5;
+            if (type == 5) damaged = false;   // a keyframe: whatever a loss smudged is drawn again
             if (au.size() + n + 4 > woc::RtpH264::kMaxFuBytes) drop = true;
             if (!drop) {
                 au.insert(au.end(), {0, 0, 0, 1});
@@ -238,28 +363,39 @@ int main()
         au.clear();
         drop = false;
     };
-    pollfd fd = {queue[0], POLLIN, 0};
-    uint8_t packet[65536];
+    std::vector<uint8_t> packet;
+    std::string kfError;
     while (!stopping && !failed) {
-        int r = poll(&fd, 1, rtp.has_open_vcl_au() ? 15 : joined ? 500 : 250);
-        if (r < 0 && errno == EINTR) continue;
-        if (r < 0 || fd.revents & (POLLERR | POLLHUP | POLLNVAL)) { failed = true; break; }
+        const bool got = queue.pop(&packet, rtp.has_open_vcl_au() ? 15 : joined ? 500 : 250);
         auto now = Clock::now();
-        if (r == 0) rtp.flush_au(nal);
-        else {
-            ssize_t n = recv(queue[0], packet, sizeof packet, 0);
-            if (n > 0) {
-                if (!live || now - lastPacket >= kSilence) {
-                    // A new stream (or the first we see): it should open with its SPS.
-                    live = true;
-                    streamStart = now;
-                    streamSps = false;
-                }
-                lastPacket = now;
-                rtp.push(packet, static_cast<size_t>(n), nal);
+        if (!got) rtp.flush_au(nal);
+        else if (!packet.empty()) {
+            firstOfStream = !live || now - lastPacket >= kSilence;
+            if (firstOfStream) {
+                // A new stream (or the first we see): it should open with its SPS.
+                live = true;
+                streamStart = now;
+                streamSps = false;
             }
+            lastPacket = now;
+            rtp.push(packet.data(), packet.size(), nal);
+            firstOfStream = false;
         }
         now = Clock::now();
+        // A keyframe from the phone while the picture needs one: after a loss (settled: a new stream's
+        // jump comes with its IDR), or when no SPS came at all (joined after the stream's start).
+        if (got || now >= nextStatus) {
+            const bool need = live && kfFolder &&
+                ((damaged && now - damagedAt >= std::chrono::milliseconds(mytube::KeyframeAsk::kSettleMs)) ||
+                 (!sps && now - streamStart >= std::chrono::milliseconds(mytube::KeyframeAsk::kStartMs)));
+            if (keyframes.sample(msOf(now), need)) {
+                if (ask_keyframe(keyframes.count(), &kfError))
+                    std::fprintf(stderr, "map: asked the phone for a keyframe (%llu, %s)\n", (unsigned long long)keyframes.count(),
+                                 !sps ? "no stream start seen" : "after a loss");
+                else
+                    std::fprintf(stderr, "map: the keyframe request could not be written: %s\n", kfError.c_str());
+            }
+        }
         if (!joined && now >= nextJoin) join();
         if (joined && source.packets() == 0 && now - joinedAt >= rejoinAfter) {
             // Nothing since this join: make the receiver again.
@@ -274,6 +410,9 @@ int main()
         if (now >= nextProbe) {
             if (coding == "?") coding = cluster_coding();
             woc = woc_state(&wocPackets);
+            wocMap = woc_map(&wocWhy);
+            wocVer = woc == "none" ? "?" : woc_version();
+            kfFolder = keyframe_folder();
             nextProbe = now + std::chrono::seconds(5);
         }
         if (live && now - lastPacket >= kSilence) live = false;
@@ -294,7 +433,9 @@ int main()
                 " pps=" + std::to_string(pps) + " idr=" + std::to_string(idr) +
                 " frames=" + std::to_string(frameCount) + " errors=" + std::to_string(decodeErrors) +
                 " rejoins=" + std::to_string(rejoins) + " ki=" + coding + " woc=" + woc +
-                " wocpk=" + std::to_string(wocPackets);
+                " wocpk=" + std::to_string(wocPackets) + " lost=" + std::to_string(lostPackets) +
+                " drop=" + std::to_string(queue.dropped()) + " kf=" + (kfFolder ? std::to_string(keyframes.count()) : "off") +
+                " wocmap=" + wocMap + " wocwhy=" + wocWhy + " wocver=" + wocVer;
             if (status != lastStatus) { report(status); lastStatus = status; }
             // the daemon's directory came (or came back) after the line was written: write it again
             else if (access(status_file, F_OK) != 0) publish(status);
@@ -304,8 +445,6 @@ int main()
     if (failed) report(std::string("state=") + failure);
     source.stop();
     if (ready) unlink(output);
-    close(queue[0]);
-    close(queue[1]);
     if (failed) std::fprintf(stderr, "map receiver stopped: %s\n", err.c_str());
     return failed ? 1 : 0;
 }

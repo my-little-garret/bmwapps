@@ -11,7 +11,13 @@
  *   late      joined mid-stream: P slices only, never an SPS
  *   reconnect late for 5 s, 4 s of silence (the phone reconnects), then full
  *   startup   the stream starts FAKE_START_MS after the process starts (whatever has joined by then
- *             sees its SPS), then P slices */
+ *             sees its SPS), then P slices
+ *   lossy     full, with one packet lost (a sequence number skipped) 1 s in
+ *   burst     the stream starts, then 1500 P slices at once (a phone's burst while the decode is held up:
+ *             FAKE_DECODE_STALL_MS in the fake decoder), then P slices at 30 fps
+ * FAKE_KF_REQUEST=<file>: the phone answers a keyframe request (that file replaced) with SPS, PPS, IDR,
+ * as carplay's ForceKeyframe makes it do. */
+#include <sys/stat.h>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -74,11 +80,27 @@ void stream(Receiver *r)
     };
     // packets[3..5]: SPS, PPS, IDR (one timestamp); [6..9]: P slices; each P its own frame
     const auto start = [&]() { send(packets[3], true); send(packets[4], false); send(packets[5], false); };
+    const char *kf = std::getenv("FAKE_KF_REQUEST");
+    ino_t kfIno = 0;
+    const auto answer = [&]() {   // a new request file: a keyframe, as the phone sends for ForceKeyframe
+        struct stat st;
+        if (!kf || stat(kf, &st) != 0 || st.st_ino == kfIno) return;
+        kfIno = st.st_ino;
+        std::fprintf(stderr, "fake_avb: keyframe request seen, sending SPS, PPS, IDR\n");
+        start();
+    };
     const auto pframes = [&](int ms) {
-        for (int i = 0; i * 33 < ms && r->run; i++) { send(packets[6 + i % 4], true); sleep(33); }
+        for (int i = 0; i * 33 < ms && r->run; i++) { answer(); send(packets[6 + i % 4], true); sleep(33); }
     };
     if (sc == "none" || r->stale) return;
     if (sc == "full") { sleep(300); start(); pframes(1 << 30); }
+    if (sc == "lossy") { sleep(300); start(); pframes(1000); seq++; pframes(1 << 30); }
+    if (sc == "burst") {
+        sleep(300);
+        start();
+        for (int i = 0; i < 1500 && r->run; i++) send(packets[6 + i % 4], true);
+        pframes(1 << 30);
+    }
     if (sc == "late") pframes(1 << 30);
     if (sc == "reconnect") { pframes(5000); sleep(4000); start(); pframes(1 << 30); }
     if (sc == "startup") {

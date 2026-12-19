@@ -111,8 +111,10 @@ function cpCode(text) {
     return m ? m[1] : null;
 }
 // the reason for the map half: the receiver's, or, while the phone sends nothing, the patch's when that explains it
-function mapWhy(state, cp) {
+function mapWhy(state, cp, asked) {
     const key = /^off(-|$)/.test(cp || '') ? 'off' : cp;
+    // service 0.1.20: the receiver asks the phone for the map's start itself (Maps on cluster 0.16.10+'s request): no reconnect
+    if (state === 'no-keyframe' && asked) return [MAP_WHY['no-keyframe'][0], 'Asking the phone for it again'];
     if (state === 'no-stream' && key && CP_WHY[key]) return CP_WHY[key];
     return MAP_WHY[state] || ['Waiting for the CarPlay map'];
 }
@@ -130,6 +132,9 @@ function mapDiag(line) {
 // yet: the probe's code says what the car offers), hello (connected), live (a message received). g: what to draw.
 const GUIDE = process.env.MGU_YT_GUIDE || '/run/driveview-d/guide';
 const MAP_ASPECT = 1088 / 480;                            // the cluster map's picture (Maps on cluster): the bands above and below it are free
+// 0.1.26: one of the player's split screen buttons (top right), in the car screen's pixels in both layouts (about 12.7 x 9.1 mm
+// on its 1920 x 720 panel): a finger's size; 0.1.25's were 84 x 62 on the whole screen, 42 x 31 in the split
+const LAYOUT_PX = { w: 100, h: 72 };
 const GUIDE_STR = (v) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 160) : undefined);
 const GUIDE_NUM = (v, lo, hi) => (typeof v === 'number' && isFinite(v) && v >= lo && v <= hi ? v : undefined);
 function guideMan(m) {
@@ -1017,7 +1022,36 @@ mgu.run({
         });
 
         /* ---------- video gate: on screen and parked; else off (sound plays on) ---------- */
-        let ino = null, videoShown = false, mapIno = null, mapState = null, mapStateAt = 0, mapInfo = '', mapLogged = '', mapCp = null;
+        let ino = null, videoShown = false, mapIno = null, mapState = null, mapStateAt = 0, mapInfo = '', mapLogged = '', mapCp = null, mapAsked = false;
+        // 0.1.26 (service 0.1.20): the receiver's losses, its keyframe requests and Maps on cluster's map on the cluster, read
+        // every 5 s on the player while the receiver runs, to the log when they change (QR log: why a split map smudged, why
+        // the cluster's middle shows no map)
+        let mapHealthAt = 0, mapHealth = { loss: '', woc: '' }, mapHealthLoggedAt = 0;
+        const MAP_WOC_WHY = {
+            'bmw-route': 'BMW navigation guides a route', 'cluster-off': 'its cluster switch off', alert: 'under a warning on the cluster',
+            'stock-slot': 'the stock map holds the slot', 'app-slot': 'another app holds the slot', frozen: 'the phone\'s stream froze',
+            lost: 'its stream lost', waiting: 'no navigation view from the phone yet', 'no-renderer': 'cluster-render not reachable',
+            'host-hidden': 'hidden by the app it is shown in',
+        };
+        function mapHealthRead(now) {
+            mapHealthAt = now;
+            let line = '';
+            try { line = fs.readFileSync(MAP_STATUS, 'utf8').slice(0, 600); } catch (e) { return; }
+            const f = {};
+            line.trim().split(/\s+/).forEach((kv) => { const m = /^([a-z]{1,10})=([0-9a-z.?-]{1,24})$/.exec(kv); if (m) f[m[1]] = m[2]; });
+            if (!/^\d+$/.test(f.lost || '') || !/^\d+$/.test(f.drop || '') || !/^(\d+|off)$/.test(f.kf || '') || !f.wocmap) return;   // (an older receiver)
+            const loss = f.lost + ' ' + f.drop + ' ' + f.kf, woc = f.wocmap + ' ' + (f.wocwhy || '') + ' ' + (f.wocver || '');
+            const wocChanged = woc !== mapHealth.woc;
+            if (loss === mapHealth.loss && !wocChanged) return;
+            if (!wocChanged && now - mapHealthLoggedAt < 30000) return;   // (losses: at most twice a minute)
+            const lossText = f.lost === '0' ? 'nothing lost' : 'lost ' + f.lost + ' packets (' + f.drop + ' in its queue)';
+            const kfText = f.kf === 'off' ? 'no keyframe request (Maps on cluster 0.16.10+ not running)' : f.kf + ' keyframe requests';
+            const wocText = f.wocmap === 'none' ? 'not running' : f.wocmap + (MAP_WOC_WHY[f.wocwhy] ? ', ' + MAP_WOC_WHY[f.wocwhy] : f.wocwhy && f.wocwhy !== 'none' ? ' (' + f.wocwhy + ')' : '') +
+                (f.wocver && f.wocver !== '?' ? ' (' + f.wocver + ')' : '');
+            log.info('central display map: ' + lossText + ', ' + kfText + '; the cluster\'s map (Maps on cluster): ' + wocText);
+            mapHealth = { loss, woc };
+            mapHealthLoggedAt = now;
+        }
         let guide = null, guideRaw = '', guideAt = 0, guideLogged = '';   // the route guidance card's (GUIDE)
         const guideOn = () => settings.get('map_guide') !== false;
         const gpu = () => (ctx.display && ctx.display.gpu && ctx.display.gpu.native ? ctx.display.gpu : null);
@@ -1053,6 +1087,8 @@ mgu.run({
                     const m = /^state=([a-z-]{1,24})(?:\s|$)/.exec(line);
                     st = m && MAP_WHY[m[1]] ? m[1] : null;
                     info = st ? mapDiag(line) : '';
+                    const asked = /(?:^|\s)kf=([1-9]\d*)(?:\s|$)/.test(line);
+                    if (asked !== mapAsked) { mapAsked = asked; dirty = true; }
                 } catch (e) { st = null; }
                 let cpc = null;
                 try { cpc = cpCode(fs.readFileSync(CP_STATUS, 'utf8').slice(0, 40)); } catch (e) { cpc = null; }
@@ -1070,6 +1106,7 @@ mgu.run({
                     dirty = true;
                 }
             }
+            if (shown && mode === 'player' && mapWanted() && Date.now() - mapHealthAt >= 5000) mapHealthRead(Date.now());
             if (mapIno !== nextMap) {
                 if (g && mapIno !== null) g.dropVideo(MAP_ID);
                 log.info('central display map: ' + (nextMap === null ? 'closed' : 'frame file ready'));
@@ -1934,7 +1971,7 @@ mgu.run({
             cv.fillRect(mapX, y, mapW, h, C.bg);
             if (mapIno !== null) cv.video(MAP_ID, mapX, y, mapW, h, 0);
             else {
-                const why = mapWhy(mapState, mapCp), size = Math.min(24, mapW / 16);
+                const why = mapWhy(mapState, mapCp, mapAsked), size = Math.min(24, mapW / 16);
                 cv.text(fit(cv, translate(why[0]), size, mapW - 32, {literal: true}), mapX + mapW / 2, y + h / 2 - (why[1] ? size * 0.7 : 0), size, C.dim, {literal: true, align: 'center'});
                 if (why[1]) cv.text(fit(cv, translate(why[1]), size * 0.75, mapW - 32, {literal: true}), mapX + mapW / 2, y + h / 2 + size * 0.9, size * 0.75, C.dim, {literal: true, align: 'center'});
                 if (mapInfo) cv.text(fit(cv, mapInfo, size * 0.65, mapW - 32, {literal: true}), mapX + mapW / 2, y + h / 2 + size * (why[1] ? 2.2 : 1.3), size * 0.65, C.dim, {literal: true, align: 'center'});
@@ -2012,17 +2049,19 @@ mgu.run({
         }
         // the layout's picture in a box of 40 x 26 around (x, y): the screen's outline; the video's part with its triangle,
         // the map's part filled with a pin cut out of it (bg: the button's own color)
-        function layoutGlyph(cv, side, x, y, c, bg) {
-            const W = 40, H = 26, x0 = x - W / 2, y0 = y - H / 2;
-            if (side === 'off') { cv.strokeRoundRect(x0, y0, W, H, 4, 3, c); tri(cv, x + 2, y, 13, c); return; }
+        // k: its size (1: 40 x 26, 0.1.24's; 0.1.26 draws it with its button, LAYOUT_PX)
+        function layoutGlyph(cv, side, x, y, c, bg, k) {
+            k = k || 1;
+            const W = 40 * k, H = 26 * k, x0 = x - W / 2, y0 = y - H / 2, lw = 3 * k;
+            if (side === 'off') { cv.strokeRoundRect(x0, y0, W, H, 4 * k, lw, c); tri(cv, x + 2 * k, y, 13 * k, c); return; }
             const mx = side === 'map-left' ? x0 : x, vx = side === 'map-left' ? x : x0, px = mx + W / 4;
-            cv.roundRect(mx, y0, W / 2, H, 4, c);
-            cv.fillRect(side === 'map-left' ? mx + W / 2 - 4 : mx, y0, 4, H, c);   // (square on the divider)
-            cv.circle(px, y - 3, 5, bg);
-            cv.quad([[px - 4.4, y - 0.5], [px + 4.4, y - 0.5], [px, y + 7], [px - 4.4, y - 0.5]], bg);
-            cv.circle(px, y - 3, 2, c);
-            cv.strokeRoundRect(x0, y0, W, H, 4, 3, c);
-            tri(cv, vx + W / 4 + 1, y, 11, c);
+            cv.roundRect(mx, y0, W / 2, H, 4 * k, c);
+            cv.fillRect(side === 'map-left' ? mx + W / 2 - 4 * k : mx, y0, 4 * k, H, c);   // (square on the divider)
+            cv.circle(px, y - 3 * k, 5 * k, bg);
+            cv.quad([[px - 4.4 * k, y - 0.5 * k], [px + 4.4 * k, y - 0.5 * k], [px, y + 7 * k], [px - 4.4 * k, y - 0.5 * k]], bg);
+            cv.circle(px, y - 3 * k, 2 * k, c);
+            cv.strokeRoundRect(x0, y0, W, H, 4 * k, lw, c);
+            tri(cv, vx + W / 4 + k, y, 11 * k, c);
         }
         // a play failed with no internet while downloads are on the car: where they are
         function playbackHint(missingRenderer) {
@@ -2178,22 +2217,25 @@ mgu.run({
             const ch = model.channel || (model.item(model.id) || {}).channel;
             // top right, the split screen at once (0.1.25: the row's only buttons; Download, Comments, Ask and On phone went):
             // the whole screen | the map left | the map right, the one on in the accent. Each press area reaches from the top
-            // to below the row (the split draws all this at about 0.6)
-            let tright = SW - 64;
-            const SEG = 70, PH = 52, w0 = LAYOUTS.length * SEG;
+            // to below the row. 0.1.26: sized in screen pixels (LAYOUT_PX), the same on the car's screen in both layouts: the
+            // split, which draws the rest at half the size, had them about 42 x 31 px, too small for a finger (the car, 0.1.25)
+            let tright = SW - 64, netY = 112;
+            const SEG = LAYOUT_PX.w / s, PH = LAYOUT_PX.h / s, kg = PH / 52, w0 = LAYOUTS.length * SEG;
             if (canLayout()) {
-                const lx0 = SW - 27 - w0, ly0 = by - PH / 2, on0 = layoutNow();   // (its panel's right edge on the top line's end, SW - 22)
-                cutPanel(cv, lx0 - 5, ly0 - 5, w0 + 10, PH + 10, 10, C.overlay, C.violet, 2);
+                const ly = Math.max(by, 14 + 5 * kg + PH / 2);   // (its row: below the top line, y 8)
+                const lx0 = SW - 27 - w0, ly0 = ly - PH / 2, on0 = layoutNow();   // (its panel's right edge on the top line's end, SW - 22)
+                cutPanel(cv, lx0 - 5 * kg, ly0 - 5 * kg, w0 + 10 * kg, PH + 10 * kg, 10 * kg, C.overlay, C.violet, 2 * kg);
                 LAYOUTS.forEach((side, i) => {
                     const key = 'ov:lay:' + side, sx = lx0 + i * SEG, gx = sx + SEG / 2, on = side === on0, f = focusKey === key;
                     const bg = on ? C.accent : f ? '#3a2a55' : C.overlay;
-                    if (on || f) cv.roundRect(sx + 2, ly0, SEG - 4, PH, 8, bg);
-                    if (f) cv.strokeRoundRect(sx + 2, ly0, SEG - 4, PH, 8, 3, C.focus);
-                    if (i && !on && LAYOUTS[i - 1] !== on0) cv.fillRect(sx - 1, ly0 + 12, 2, PH - 24, C.edge);   // (none beside the one on)
-                    layoutGlyph(cv, side, gx, by, on ? C.ink : C.text, bg);
-                    tg(sx, 0, SEG, ly0 + PH + 24, run(() => setLayout(side)), key, 8);
+                    if (on || f) cv.roundRect(sx + 2 * kg, ly0, SEG - 4 * kg, PH, 8 * kg, bg);
+                    if (f) cv.strokeRoundRect(sx + 2 * kg, ly0, SEG - 4 * kg, PH, 8 * kg, 3 * kg, C.focus);
+                    if (i && !on && LAYOUTS[i - 1] !== on0) cv.fillRect(sx - kg, ly0 + 12 * kg, 2 * kg, PH - 24 * kg, C.edge);   // (none beside the one on)
+                    layoutGlyph(cv, side, gx, ly, on ? C.ink : C.text, bg, kg);
+                    tg(sx, 0, SEG, ly0 + PH + 12 * kg, run(() => setLayout(side)), key, 8 * kg);
                 });
-                tright = lx0 - 5 - 24;
+                tright = lx0 - 5 * kg - 24;
+                netY = Math.max(netY, ly0 + PH + 18 * kg);   // (the no-internet strip below them, clear of their press areas)
             }
             if (model.title) cv.text(fit(cv, model.title, 30, tright - LX - 96, LITB), LX + 96, by - 4, 30, '#ffffff', LITB);
             if (ch) cv.text(fit(cv, ch, 22, tright - LX - 96, LIT), LX + 96, by + 30, 22, '#cccccc', LIT);
@@ -2274,7 +2316,7 @@ mgu.run({
             const help = mid && playbackHint(live && !gpu());
             if (help) cv.text(fit(cv, help, 24, SW - 2 * LX, LIT), cx, model.id ? cy + 196 : cy + 56, 24, C.amber, { literal: true, align: 'center' });
             // no internet: the strip under the title (Connect: the phone's hotspot again)
-            drawNet(cv, cx, 112, SW - 2 * LX - 40, tg, 0.85);
+            drawNet(cv, cx, netY, SW - 2 * LX - 40, tg, 0.85);
             // bottom: the progress bar (the track, the part played, the scrubber) and the times; its target recorded
             // last (after Skip and Start over): the knob seeks there, so turning ends on it
             let barT = null;

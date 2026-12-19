@@ -4978,6 +4978,15 @@ async function main() {
             const older = 'state=no-keyframe packets=39 nal=8 sps=0 pps=0 idr=0 frames=0 errors=0';
             x.opts.mapSystemctl = (cmd, args, opts, done) => done(null, 'LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nExecMainStatus=0\nStatusText=' + older);
             assert.ok((await x.mapSnapshot()).endsWith('receiver=' + older), 'a receiver line without the probe fields');
+            // 0.1.20: the losses, the keyframe requests and Maps on cluster's map on the cluster after wocpk
+            const newer = receiver + ' lost=12 drop=0 kf=1 wocmap=starting wocwhy=stock-slot wocver=0.17.1';
+            x.opts.mapSystemctl = (cmd, args, opts, done) => done(null, 'LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nExecMainStatus=0\nStatusText=' + newer);
+            assert.ok((await x.mapSnapshot()).endsWith('receiver=' + newer), 'the 0.1.20 fields passed through');
+            const noWoc = receiver + ' lost=0 drop=0 kf=off wocmap=none wocwhy=none wocver=?';
+            x.opts.mapSystemctl = (cmd, args, opts, done) => done(null, 'LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nExecMainStatus=0\nStatusText=' + noWoc);
+            assert.ok((await x.mapSnapshot()).endsWith('receiver=' + noWoc), 'without Maps on cluster');
+            x.opts.mapSystemctl = (cmd, args, opts, done) => done(null, 'LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nExecMainStatus=0\nStatusText=' + receiver + ' lost=1 drop=0 kf=1 wocmap=x wocwhy=a/b wocver=1');
+            assert.ok((await x.mapSnapshot()).endsWith('receiver=unknown'), 'a bad field: not passed through');
             x.opts.mapSystemctl = (cmd, args, opts, done) => done(null, 'LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nExecMainStatus=0\nStatusText=state=no-stream woc=../../etc');
             assert.ok((await x.mapSnapshot()).endsWith('receiver=unknown'), 'anything else not passed through');
             x.opts.mapSystemctl = (cmd, args, opts, done) => done(Error('timeout'), '');

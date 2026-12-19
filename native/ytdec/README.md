@@ -21,6 +21,14 @@ It joins `media_transport.avb_streaming.15` read-only and publishes the whole ma
 at 816×360 (no cropping) to `/dev/shm/mgu-video-mytube-map`. The central-display
 player opens this file independently of the movie. The receiver starts at boot
 only when screen split is enabled, so it can catch the first SPS and keyframe.
+Since MyTube 0.1.26 (service 0.1.20) its packets wait in a queue of about 4 s
+(`map/packet_queue.h`, as waze-on-cluster's), so a decode held up by the movie's
+decoder restarting on the GPU loses nothing; a loss, or a join after the stream's
+start, asks the phone for a keyframe through Maps on cluster's CarPlay request
+(`map/keyframe_ask.h`; `/run/waze-on-cluster/keyframe/request`, 0.16.10+). Its
+status line adds `lost= drop= kf=` and Maps on cluster's own map (`wocmap= wocwhy=
+wocver=`). `make target` builds it too (`build/target/mytube-map`);
+`driveview-d/prebuilt/mytube-map` is that binary with `strip --strip-debug`.
 
 ## Build
 

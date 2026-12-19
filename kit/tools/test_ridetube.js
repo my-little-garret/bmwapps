@@ -768,6 +768,27 @@ async function appFrames() {
                 await shows('state=joining', ['Connecting to the CarPlay map']);
                 await shows('state=decoder-init-failed', ['Could not decode the CarPlay map']);
                 await shows('state=something-new', ['Waiting for the CarPlay map']);
+                // (0.1.26, service 0.1.20) the receiver asks the phone for the map's start itself: no reconnect asked
+                const v20 = (st, rest) => 'state=' + st + ' packets=39 nal=8 sps=0 pps=0 idr=0 frames=0 errors=0 rejoins=0 ki=7 woc=joined wocpk=39 ' + rest;
+                await shows(v20('no-keyframe', 'lost=0 drop=0 kf=1 wocmap=showing wocwhy=none wocver=0.17.1'), ['Missed the start of the CarPlay map', 'Asking the phone for it again']);
+                await shows(v20('no-keyframe', 'lost=0 drop=0 kf=off wocmap=none wocwhy=none wocver=?'), ['Missed the start of the CarPlay map', 'Disconnect CarPlay and connect it again']);
+                // its losses, requests and Maps on cluster's map on the cluster go to the log (QR log) when they change
+                const oi = quiet.info, said = [];
+                quiet.info = (m) => { said.push(String(m)); };
+                try {
+                    fs.writeFileSync(mapStatus, v20('showing', 'lost=12 drop=3 kf=2 wocmap=starting wocwhy=stock-slot wocver=0.17.1') + '\n');
+                    await until(() => said.some((m) => /^central display map: lost/.test(m)), 7000, 'the receiver\'s health in the log');
+                    assert.ok(said.indexOf('central display map: lost 12 packets (3 in its queue), 2 keyframe requests; the cluster\'s map (Maps on cluster): ' +
+                        'starting, the stock map holds the slot (0.17.1)') >= 0, said.filter((m) => /central display map: [ln]/.test(m)).join(' | '));
+                    said.length = 0;
+                    fs.writeFileSync(mapStatus, v20('showing', 'lost=12 drop=3 kf=2 wocmap=idle wocwhy=bmw-route wocver=0.17.1') + '\n');
+                    await until(() => said.some((m) => /^central display map: lost/.test(m)), 7000, 'Maps on cluster\'s change in the log');
+                    assert.ok(said.some((m) => /the cluster's map \(Maps on cluster\): idle, BMW navigation guides a route/.test(m)), said.join(' | '));
+                    said.length = 0;
+                    fs.writeFileSync(mapStatus, v20('showing', 'lost=14 drop=3 kf=2 wocmap=idle wocwhy=bmw-route wocver=0.17.1') + '\n');
+                    await sleep(5600); await hu.loopFn();
+                    assert.ok(!said.some((m) => /^central display map: lost/.test(m)), 'more losses within 30 s: not said again');
+                } finally { quiet.info = oi; }
             } finally { RP.text = otx; try { fs.unlinkSync(mapStatus); } catch (e) { /* gone */ } }
         }
         { // (0.1.16) the route guidance card (service 0.1.11's guide file): CarPlay's own turn-by-turn data over the map half
@@ -845,6 +866,12 @@ async function appFrames() {
                 const back = sx(disp.pageTargets.find((t) => t.key === 'ov:back')), end = sx(lay('map-right')) + lay('map-right').w * pl.scale;
                 assert.ok(end > pl.w - 60 && end <= pl.w && back >= half && back < half + 120, 'Back at the video\'s left end, the three at its right end (screen px): ' + back + ' ' + end);
             }
+            // (0.1.26) a finger's size in the split too (LAYOUT_PX): 0.1.25's were half the whole screen's, 42 px wide (the car)
+            const sized = (where) => ['off', 'map-left', 'map-right'].forEach((side) => {
+                const w = lay(side).w * pl.scale, h = lay(side).h * pl.scale;
+                assert.ok(Math.abs(w - 100) < 1.5 && h >= 72, where + ': ' + side + ' ' + w.toFixed(1) + ' x ' + h.toFixed(1) + ' screen px');
+            });
+            sized('the split');
             assert.deepStrictEqual(rects(), [], 'no cap rect: no size said');
             const loops = d.cmds('loop').length;
             d.send({ ev: 'hello', service: '0.1.19', caps: ['loop', 'rect'] });
@@ -872,6 +899,7 @@ async function appFrames() {
             assert.strictEqual(rects()[3], FULL);
             await awake();
             ['off', 'map-left', 'map-right'].forEach((side) => assert.ok(lay(side), side + ' still offered on the whole screen: ' + keys()));
+            sized('the whole screen');
             await awake();
             lay('map-right').run();
             await sleep(300); await hu.loopFn();
