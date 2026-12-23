@@ -5,8 +5,6 @@ BMW iDrive 7(MGU, ID7)용 앱을 한곳에 모은 MGU Store 소스입니다. 차
 | 폴더 | 앱 | 상태 |
 |---|---|---|
 | [`apps/mytube`](apps/mytube) | **마이튜브** — 유튜브 영상 앱 (재생 서비스: [`native/driveview-d`](native/driveview-d)) | 공개 |
-| [`apps/id8cluster`](apps/id8cluster) | 계기판 앱 | 준비 중 (Store에 표시되지 않음) |
-| [`apps/hud`](apps/hud) | 헤드업 디스플레이 앱 | 준비 중 (Store에 표시되지 않음) |
 
 화면 그리기, 한국어 글꼴, 설정 화면, QR 로그 같은 공용 코드는 [`kit/`](kit)에 있고 모든 앱이 함께 씁니다. 차량 쪽 서비스와 디코더는 [`native/`](native)에 있습니다.
 
