@@ -144,6 +144,12 @@ struct Decoder::State {
     mfxU16 crop_x = 0, crop_y = 0, crop_w = 0, crop_h = 0;   /* source rect VPP reads (fill) */
     uint32_t w = 0, h = 0;
 
+    /* set_area: the part of the picture that is the output's */
+    bool track = false;              /* set_area was called: the sequence's size is watched */
+    bool area_due = false;           /* VPP is to be set up for `area` at the next access unit */
+    bool area_on = false;            /* `area` counts for the running sequence */
+    SourceArea area;
+
     enum Result { Ok, Failed, Restart };
 
     ~State();
@@ -151,9 +157,13 @@ struct Decoder::State {
     bool register_vp9();
     void access_unit(const AccessUnit &au, const FrameSink &cb);
     bool start(const AccessUnit &au);
+    void aim();
+    void make_vout();
+    bool new_size(const AccessUnit &au);
+    bool reaim();
     void stop();
     Result decode(mfxBitstream *bs, const FrameSink &cb);
-    bool convert(mfxFrameSurface1 *in, const FrameSink &cb);
+    bool convert(mfxFrameSurface1 *in, mfxSyncPoint decoded, const FrameSink &cb);
     bool skip(mfxFrameSurface1 *out, mfxSyncPoint sync, const FrameSink &cb);
     bool fail(const std::string &msg)
     {
@@ -237,6 +247,15 @@ bool Decoder::State::register_vp9()
 
 void Decoder::State::access_unit(const AccessUnit &au, const FrameSink &cb)
 {
+    if (running && track && au.sps && new_size(au)) {
+        decode(nullptr, cb);
+        stop();
+    }
+    if (running && area_due && !reaim()) {
+        stop();
+        error += "; waiting for an SPS";
+        return;
+    }
     for (int attempt = 0; attempt < 2; attempt++) {
         if (!running) {
             if (!au.sps)
@@ -272,6 +291,78 @@ void Decoder::State::access_unit(const AccessUnit &au, const FrameSink &cb)
     fail("decoder rejected the new sequence after reinitialising");
 }
 
+/* Whether the access unit's SPS gives another picture size than the running
+ * sequence's. MSDK takes a smaller one as compatible and decodes on, with
+ * VPP still reading the old rect. DecodeHeader leaves a running decoder as
+ * it is. */
+bool Decoder::State::new_size(const AccessUnit &au)
+{
+    mfxBitstream bs;
+    wrap(&bs, au);
+    mfxVideoParam par;
+    memset(&par, 0, sizeof par);
+    par.mfx.CodecId = MFX_CODEC_AVC;
+    if (MFXVideoDECODE_DecodeHeader(session, &bs, &par) < MFX_ERR_NONE)
+        return false;
+    return par.mfx.FrameInfo.CropW != dec.mfx.FrameInfo.CropW || par.mfx.FrameInfo.CropH != dec.mfx.FrameInfo.CropH;
+}
+
+/* VPP's rects for the running sequence's pictures: what it reads (the whole
+ * picture, or `area` of it) and where that goes in the output (fit.h). */
+void Decoder::State::aim()
+{
+    const mfxFrameInfo &in = dec.mfx.FrameInfo;
+    area_due = false;
+    area_on = area.applies(in.CropW, in.CropH);
+    const mfxU16 x = area_on ? (mfxU16)(in.CropX + area.x) : in.CropX, y = area_on ? (mfxU16)(in.CropY + area.y) : in.CropY;
+    const mfxU16 cw = area_on ? (mfxU16)area.w : in.CropW, ch = area_on ? (mfxU16)area.h : in.CropH;
+    const Fit g = fit_frame(x, y, cw, ch, in.AspectRatioW, in.AspectRatioH, out_w, out_h, fill, no_upscale, auto_crop);
+    w = g.w;
+    h = g.h;
+    mfxFrameInfo &out = vpp.vpp.Out;
+    out.Width = align16(w);
+    out.Height = align16(h);
+    /* fit/fill by display aspect, fit.h */
+    out.CropX = g.pic_x, out.CropY = g.pic_y, out.CropW = g.pic_w, out.CropH = g.pic_h;
+    crop_x = g.src_x, crop_y = g.src_y, crop_w = g.src_w, crop_h = g.src_h;
+    vpp.vpp.In.CropX = crop_x, vpp.vpp.In.CropY = crop_y;
+    vpp.vpp.In.CropW = crop_w, vpp.vpp.In.CropH = crop_h;
+}
+
+/* One output surface suffices: each VPP run is synchronised before the
+ * next. NV12 is the Y plane, then U,V interleaved at half size. */
+void Decoder::State::make_vout()
+{
+    const mfxFrameInfo &out = vpp.vpp.Out;
+    memset(&vout, 0, sizeof vout);
+    vout.Info = out;
+    mfxU32 pitch = out.Width;
+    vout_mem.assign((size_t)pitch * out.Height * 3 / 2, 0);
+    vout.Data.Y = vout_mem.data();
+    vout.Data.UV = vout.Data.Y + (size_t)pitch * out.Height;
+    vout.Data.Pitch = (mfxU16)pitch;
+    /* Black (BT.709 limited) where VPP does not write: the letterbox bars. */
+    memset(vout.Data.Y, 16, (size_t)pitch * out.Height);
+    memset(vout.Data.UV, 128, (size_t)pitch * out.Height / 2);
+}
+
+/* set_area while a sequence runs: VPP reset in place, else closed and set up
+ * again; the decoder and its references stay (the phone sends no keyframe
+ * for it). As waze-on-cluster's set_vpp_layout. */
+bool Decoder::State::reaim()
+{
+    aim();
+    mfxStatus sts = MFXVideoVPP_Reset(session, &vpp);
+    if (sts < MFX_ERR_NONE) {
+        MFXVideoVPP_Close(session);
+        sts = MFXVideoVPP_Init(session, &vpp);
+        if (sts < MFX_ERR_NONE)
+            return fail(mfx_error("MFXVideoVPP_Init (another part of the picture)", sts));
+    }
+    make_vout();
+    return true;
+}
+
 /* Every sequence gets a fresh session. Reinitialising decode and VPP with a
  * new opaque pool in the same session makes MSDK hand out output surfaces
  * from the closed pool (seen with the unit's libmfxsw64, the same MSDK
@@ -302,11 +393,6 @@ bool Decoder::State::start(const AccessUnit &au)
     dec.mfx.DecodedOrder = 0;
 
     const mfxFrameInfo &in = dec.mfx.FrameInfo;
-    const Fit g = fit_frame(in.CropX, in.CropY, in.CropW, in.CropH, in.AspectRatioW, in.AspectRatioH, out_w, out_h,
-                            fill, no_upscale, auto_crop);
-    w = g.w;
-    h = g.h;
-
     memset(&vpp, 0, sizeof vpp);
     vpp.AsyncDepth = 1;
     vpp.IOPattern = MFX_IOPATTERN_IN_OPAQUE_MEMORY | MFX_IOPATTERN_OUT_SYSTEM_MEMORY;
@@ -316,13 +402,7 @@ bool Decoder::State::start(const AccessUnit &au)
     out.FourCC = MFX_FOURCC_NV12;
     out.ChromaFormat = MFX_CHROMAFORMAT_YUV420;
     out.PicStruct = MFX_PICSTRUCT_PROGRESSIVE;
-    out.Width = align16(w);
-    out.Height = align16(h);
-    /* fit/fill by display aspect, fit.h */
-    out.CropX = g.pic_x, out.CropY = g.pic_y, out.CropW = g.pic_w, out.CropH = g.pic_h;
-    crop_x = g.src_x, crop_y = g.src_y, crop_w = g.src_w, crop_h = g.src_h;
-    vpp.vpp.In.CropX = crop_x, vpp.vpp.In.CropY = crop_y;
-    vpp.vpp.In.CropW = crop_w, vpp.vpp.In.CropH = crop_h;
+    aim();
     /* VPP needs a frame rate; the same one in and out means no frame rate
      * conversion. A stream without VUI timing gives none. */
     if (!in.FrameRateExtN || !in.FrameRateExtD) {
@@ -377,18 +457,7 @@ bool Decoder::State::start(const AccessUnit &au)
         return fail(mfx_error("MFXVideoVPP_Init", sts));
     }
 
-    /* One output surface suffices: each VPP run is synchronised before the
-     * next. NV12 is the Y plane, then U,V interleaved at half size. */
-    memset(&vout, 0, sizeof vout);
-    vout.Info = out;
-    mfxU32 pitch = out.Width;
-    vout_mem.assign((size_t)pitch * out.Height * 3 / 2, 0);
-    vout.Data.Y = vout_mem.data();
-    vout.Data.UV = vout.Data.Y + (size_t)pitch * out.Height;
-    vout.Data.Pitch = (mfxU16)pitch;
-    /* Black (BT.709 limited) where VPP does not write: the letterbox bars. */
-    memset(vout.Data.Y, 16, (size_t)pitch * out.Height);
-    memset(vout.Data.UV, 128, (size_t)pitch * out.Height / 2);
+    make_vout();
     running = true;
     return true;
 }
@@ -460,7 +529,7 @@ Decoder::State::Result Decoder::State::decode(mfxBitstream *bs, const FrameSink 
          * with a frame; with no frame the call is repeated. */
         if (sync) {
             stalls = 0;
-            if (!(picture ? convert(out, cb) : skip(out, sync, cb)))
+            if (!(picture ? convert(out, sync, cb) : skip(out, sync, cb)))
                 return Failed;
         } else if (++stalls > kStallLimit) {
             fail(mfx_error("MFXVideoDECODE_DecodeFrameAsync makes no progress", sts));
@@ -472,11 +541,16 @@ Decoder::State::Result Decoder::State::decode(mfxBitstream *bs, const FrameSink 
 /* Runs VPP on a decoded surface and hands the packed atlas to cb. The VPP
  * task depends on the decode task in the same session, so waiting for VPP
  * waits for both. */
-bool Decoder::State::convert(mfxFrameSurface1 *in, const FrameSink &cb)
+bool Decoder::State::convert(mfxFrameSurface1 *in, mfxSyncPoint decoded, const FrameSink &cb)
 {
     mfxSyncPoint sync = nullptr;
     mfxStatus sts;
     int busy = 0;
+    /* A part of the picture (set_area): the decode is waited for first, so
+     * the decoder writes no rect of its own over the one set below
+     * (waze-on-cluster's convert does the same for its crop). */
+    if (area_on && (sts = MFXVideoCORE_SyncOperation(session, decoded, kSyncTimeoutMs)) != MFX_ERR_NONE)
+        return fail(mfx_error("MFXVideoCORE_SyncOperation (decode)", sts));
     /* VPP reads the input surface's crop: the decoder set it to the picture's. */
     in->Info.CropX = crop_x, in->Info.CropY = crop_y, in->Info.CropW = crop_w, in->Info.CropH = crop_h;
     while ((sts = MFXVideoVPP_RunFrameVPPAsync(session, in, &vout, nullptr, &sync)) == MFX_WRN_DEVICE_BUSY) {
@@ -606,6 +680,21 @@ void Decoder::flush(const FrameSink &cb)
 void Decoder::shutdown() { s_.reset(); }
 
 bool Decoder::decoding() const { return s_ && s_->running; }
+
+void Decoder::set_area(const SourceArea &a)
+{
+    if (!s_)
+        return;
+    State &s = *s_;
+    s.track = true;
+    if (a == s.area)
+        return;
+    s.area = a;
+    s.area_due = s.running;   /* else the next sequence starts with it */
+}
+
+uint32_t Decoder::source_w() const { return decoding() ? s_->dec.mfx.FrameInfo.CropW : 0; }
+uint32_t Decoder::source_h() const { return decoding() ? s_->dec.mfx.FrameInfo.CropH : 0; }
 
 bool Decoder::use_vp9(std::string *err)
 {

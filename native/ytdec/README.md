@@ -18,7 +18,7 @@ MSDK GPU copy (`MFXInitEx`, `GPUCopy ON`) for the VPP output to system memory.
 
 The optional `build/target/mytube-map` receiver uses the same MSDK decoder and MGVF writer.
 It joins `media_transport.avb_streaming.15` read-only and publishes the whole map
-at 816×360 (no cropping) to `/dev/shm/mgu-video-mytube-map`. The central-display
+at 816×360 (the map itself is never cropped) to `/dev/shm/mgu-video-mytube-map`. The central-display
 player opens this file independently of the movie. The receiver starts at boot
 only when screen split is enabled, so it can catch the first SPS and keyframe.
 Since MyTube 0.1.26 (service 0.1.20) its packets wait in a queue of about 4 s
@@ -27,7 +27,12 @@ decoder restarting on the GPU loses nothing; a loss, or a join after the stream'
 start, asks the phone for a keyframe through Maps on cluster's CarPlay request
 (`map/keyframe_ask.h`; `/run/waze-on-cluster/keyframe/request`, 0.16.10+). Its
 status line adds `lost= drop= kf=` and Maps on cluster's own map (`wocmap= wocwhy=
-wocver=`). `make target` builds it too (`build/target/mytube-map`);
+wocver=`). Since MyTube 0.1.28 (service 0.1.21) it takes the map's part of the
+phone's picture: with Maps on cluster 0.18.0+ that picture is 1920×720 and the map one
+area of it, 1088×480 at 0,0 (`map/view_area.h`; `/run/waze-on-cluster/layouts/carplay.session`
+and `carplay.active`). The line adds the picture and that part (`src= view=`). The
+request folder may be Maps on cluster's service account's, as it is on the car
+(0.1.26 took only root's, so it never asked). `make target` builds it too (`build/target/mytube-map`);
 `driveview-d/prebuilt/mytube-map` is that binary with `strip --strip-debug`.
 
 ## Build

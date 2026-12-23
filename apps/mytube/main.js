@@ -1027,6 +1027,7 @@ mgu.run({
         // 0.1.26 (service 0.1.20): the receiver's losses, its keyframe requests and Maps on cluster's map on the cluster, read
         // every 5 s on the player while the receiver runs, to the log when they change (QR log: why a split map smudged, why
         // the cluster's middle shows no map)
+        // 0.1.28 (service 0.1.21): and the phone's picture with the map's part of it (src, view)
         let mapHealthAt = 0, mapHealth = { loss: '', woc: '' }, mapHealthLoggedAt = 0;
         const MAP_WOC_WHY = {
             'bmw-route': 'BMW navigation guides a route', 'cluster-off': 'its cluster switch off', alert: 'under a warning on the cluster',
@@ -1041,15 +1042,16 @@ mgu.run({
             const f = {};
             line.trim().split(/\s+/).forEach((kv) => { const m = /^([a-z]{1,10})=([0-9a-z.?-]{1,24})$/.exec(kv); if (m) f[m[1]] = m[2]; });
             if (!/^\d+$/.test(f.lost || '') || !/^\d+$/.test(f.drop || '') || !/^(\d+|off)$/.test(f.kf || '') || !f.wocmap) return;   // (an older receiver)
-            const loss = f.lost + ' ' + f.drop + ' ' + f.kf, woc = f.wocmap + ' ' + (f.wocwhy || '') + ' ' + (f.wocver || '');
+            const loss = f.lost + ' ' + f.drop + ' ' + f.kf, woc = f.wocmap + ' ' + (f.wocwhy || '') + ' ' + (f.wocver || '') + ' ' + (f.src || '') + ' ' + (f.view || '');
             const wocChanged = woc !== mapHealth.woc;
             if (loss === mapHealth.loss && !wocChanged) return;
             if (!wocChanged && now - mapHealthLoggedAt < 30000) return;   // (losses: at most twice a minute)
             const lossText = f.lost === '0' ? 'nothing lost' : 'lost ' + f.lost + ' packets (' + f.drop + ' in its queue)';
-            const kfText = f.kf === 'off' ? 'no keyframe request (Maps on cluster 0.16.10+ not running)' : f.kf + ' keyframe requests';
+            const kfText = f.kf === 'off' ? 'no keyframe request (no request folder: Maps on cluster 0.16.10+)' : f.kf + ' keyframe requests';
             const wocText = f.wocmap === 'none' ? 'not running' : f.wocmap + (MAP_WOC_WHY[f.wocwhy] ? ', ' + MAP_WOC_WHY[f.wocwhy] : f.wocwhy && f.wocwhy !== 'none' ? ' (' + f.wocwhy + ')' : '') +
                 (f.wocver && f.wocver !== '?' ? ' (' + f.wocver + ')' : '');
-            log.info('central display map: ' + lossText + ', ' + kfText + '; the cluster\'s map (Maps on cluster): ' + wocText);
+            const viewText = /^\d+x\d+$/.test(f.src || '') && f.view ? ', the phone\'s picture ' + f.src + ' (the map in it: ' + f.view + ')' : '';
+            log.info('central display map: ' + lossText + ', ' + kfText + viewText + '; the cluster\'s map (Maps on cluster): ' + wocText);
             mapHealth = { loss, woc };
             mapHealthLoggedAt = now;
         }

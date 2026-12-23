@@ -80,6 +80,18 @@ struct VideoFrame {
     uint32_t pitch;
 };
 
+/* The part of a picture that is the map (set_area): it counts only for a
+ * sequence of seq_w x seq_h. seq_w 0: none, whole pictures. */
+struct SourceArea {
+    uint32_t seq_w = 0, seq_h = 0;
+    uint32_t x = 0, y = 0, w = 0, h = 0;
+    bool applies(uint32_t sw, uint32_t sh) const { return seq_w && w && h && sw == seq_w && sh == seq_h; }
+    bool operator==(const SourceArea &o) const
+    {
+        return seq_w == o.seq_w && seq_h == o.seq_h && x == o.x && y == o.y && w == o.w && h == o.h;
+    }
+};
+
 class Decoder {
 public:
     using FrameSink = std::function<void(const VideoFrame &)>;
@@ -116,6 +128,18 @@ public:
     /* Initialised and holding a sequence: false before the first SPS and
      * after a sequence was given up, until the next SPS. */
     bool decoding() const;
+
+    /* The map receiver's (view_area.h; ytdec never calls it): the output is
+     * made from this part of the pictures of its sequence's size, from the
+     * next access unit on; VPP is set up again in place, the decoder runs
+     * on. Once called, a sequence of another size restarts the decoder even
+     * when MSDK would take it as compatible, so no picture is read by
+     * another's rect. After init(). */
+    void set_area(const SourceArea &a);
+
+    /* The running sequence's picture size; 0 while there is none. */
+    uint32_t source_w() const;
+    uint32_t source_h() const;
 
     /* VP9 instead of H.264, from now on: loads the unit's VP9 plugin
      * (/usr/lib/mediasdk/libmfx_vp9d_hw64.so) and registers it in every

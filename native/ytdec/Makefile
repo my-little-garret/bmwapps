@@ -1,7 +1,8 @@
 # ytdec: the video half of RideTube. README.md.
 #
 #   make test     host build + tests: NAL reader (from waze-on-cluster), index,
-#                 MGVF writer, pacing/seek/tail/eof on a fake decoder; the map
+#                 MGVF writer, pacing/seek/tail/eof on a fake decoder; the
+#                 decoder's part of the picture on a stand-in Media SDK; the map
 #                 receiver's states on a fake AVB bridge (test/map_receiver_test.sh)
 #   make target   head-unit binary build/target/ytdec, built in Docker with
 #                 the toolchain image in docker/ (Ubuntu 18.04: gcc 7.5,
@@ -30,9 +31,10 @@ HDR = $(wildcard src/*.h)
 .PHONY: all test target target-in-docker clean
 all: test
 
-test: $(BUILD)/host/nal_reader_test $(BUILD)/host/player_test
+test: $(BUILD)/host/nal_reader_test $(BUILD)/host/player_test $(BUILD)/host/decoder_area_test
 	$(BUILD)/host/nal_reader_test
 	$(BUILD)/host/player_test
+	$(BUILD)/host/decoder_area_test
 	CXX="$(CXX)" sh test/map_receiver_test.sh
 
 $(BUILD)/host/nal_reader_test: test/nal_reader_test.cpp src/nal_reader.cpp src/nal_reader.h
@@ -42,6 +44,10 @@ $(BUILD)/host/nal_reader_test: test/nal_reader_test.cpp src/nal_reader.cpp src/n
 $(BUILD)/host/player_test: test/player_test.cpp $(HOST_SRC) $(HDR)
 	mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test/player_test.cpp $(HOST_SRC)
+
+$(BUILD)/host/decoder_area_test: test/decoder_area_test.cpp src/decoder_msdk.cpp src/nal_reader.cpp $(HDR)
+	mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test/decoder_area_test.cpp src/decoder_msdk.cpp src/nal_reader.cpp -ldl
 
 target:
 	$(DOCKER_IMAGE)

@@ -4982,6 +4982,13 @@ async function main() {
             const newer = receiver + ' lost=12 drop=0 kf=1 wocmap=starting wocwhy=stock-slot wocver=0.17.1';
             x.opts.mapSystemctl = (cmd, args, opts, done) => done(null, 'LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nExecMainStatus=0\nStatusText=' + newer);
             assert.ok((await x.mapSnapshot()).endsWith('receiver=' + newer), 'the 0.1.20 fields passed through');
+            // 0.1.21: the phone's picture and the map's part of it after wocver (Maps on cluster 0.18.0+: 1920x720)
+            for (const tail of [' src=1920x720 view=1088x480-0-0', ' src=1088x480 view=whole', ' src=? view=?']) {
+                x.opts.mapSystemctl = (cmd, args, opts, done) => done(null, 'LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nExecMainStatus=0\nStatusText=' + newer + tail);
+                assert.ok((await x.mapSnapshot()).endsWith('receiver=' + newer + tail), 'the 0.1.21 fields passed through:' + tail);
+            }
+            x.opts.mapSystemctl = (cmd, args, opts, done) => done(null, 'LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nExecMainStatus=0\nStatusText=' + newer + ' src=1920x720 view=../x');
+            assert.ok((await x.mapSnapshot()).endsWith('receiver=unknown'), 'a bad 0.1.21 field: not passed through');
             const noWoc = receiver + ' lost=0 drop=0 kf=off wocmap=none wocwhy=none wocver=?';
             x.opts.mapSystemctl = (cmd, args, opts, done) => done(null, 'LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nExecMainStatus=0\nStatusText=' + noWoc);
             assert.ok((await x.mapSnapshot()).endsWith('receiver=' + noWoc), 'without Maps on cluster');

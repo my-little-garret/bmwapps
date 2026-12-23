@@ -22,12 +22,19 @@
 // without a reconnect. The line adds the losses (lost= packets missing by sequence number, drop= of them
 // dropped by the queue), the requests (kf=, off: no request folder) and what Maps on cluster's own map
 // on the cluster does (wocmap= its state, wocwhy= why, from its status.json; wocver= its version).
+//
+// MyTube 0.1.28 (service 0.1.21): with Maps on cluster 0.18.0+ the phone's picture is 1920x720 and the map
+// one area of it (view_area.h): that area alone is taken, wherever it is and whenever it changes. The line
+// adds src= (the phone's picture) and view= (the map in it, <w>x<h>-<x>-<y>, or whole). The keyframe
+// request reaches the phone at last: its folder is Maps on cluster's service account's (hmi_5000), and
+// 0.1.26 took only root's.
 #include "avb_source.h"
 #include "rtp_h264.h"
 #include "decoder_msdk.h"
 #include "mgvf.h"
 #include "packet_queue.h"
 #include "keyframe_ask.h"
+#include "view_area.h"
 
 #include <algorithm>
 #include <chrono>
@@ -62,6 +69,13 @@ namespace {
 // Maps on cluster 0.16.10+: the folder its render makes, which carplay's hook watches for a request.
 #ifndef MAP_KEYFRAME_DIR
 #define MAP_KEYFRAME_DIR MAP_WOC_DIR "/keyframe"
+#endif
+// Maps on cluster 0.18.0+: the areas its CarPlay patch declared to the phone, and the active one (view_area.h).
+#ifndef MAP_LAYOUT_DIR
+#define MAP_LAYOUT_DIR MAP_WOC_DIR "/layouts"
+#endif
+#ifndef MAP_PROC
+#define MAP_PROC "/proc"
 #endif
 #ifndef MAP_WOC_COMPONENT
 #define MAP_WOC_COMPONENT "/var/opt/waze-on-cluster/current/component.json"
@@ -225,39 +239,98 @@ std::string woc_version()
     return ok ? v : "?";
 }
 
-// Whether the keyframe request's folder is there: a real folder of this process's owner (root on the
-// unit; Maps on cluster's render, root, makes it).
+// The keyframe request's folder, opened, or -1: a real folder of root's or of the account Maps on cluster's
+// service runs as (hmi_5000: the owner of its runtime directory, which systemd makes), not writable by others.
+int open_keyframe_folder()
+{
+    struct stat run, st;
+    if (lstat(MAP_WOC_DIR, &run) != 0 || !S_ISDIR(run.st_mode)) return -1;
+    const int dir = open(MAP_KEYFRAME_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dir < 0) return -1;
+    if (fstat(dir, &st) == 0 && (st.st_uid == geteuid() || st.st_uid == run.st_uid) && !(st.st_mode & S_IWOTH)) return dir;
+    close(dir);
+    return -1;
+}
+
 bool keyframe_folder()
 {
-    struct stat st;
-    return lstat(MAP_KEYFRAME_DIR, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == geteuid();
+    const int dir = open_keyframe_folder();
+    if (dir >= 0) close(dir);
+    return dir >= 0;
 }
 
 // A request carplay's hook reads ("keyframe <seq>"), written whole and renamed into place as Maps on
 // cluster's render writes its own (keyframe_ask.cpp write_request), from a temporary name of our own.
 // MyTube's numbers start at 900000001, so carplay's journal tells them from the render's.
+// The folder is another account's, so the file is made new in the opened folder: nothing put there is followed.
 bool ask_keyframe(uint64_t seq, std::string *err)
 {
-    static const char tmp[] = MAP_KEYFRAME_DIR "/.mytube-request.tmp";
-    static const char path[] = MAP_KEYFRAME_DIR "/request";
-    if (!keyframe_folder()) { *err = "no folder " MAP_KEYFRAME_DIR; return false; }
+    static const char tmp[] = ".mytube-request.tmp";
+    const int dir = open_keyframe_folder();
+    if (dir < 0) { *err = "no folder " MAP_KEYFRAME_DIR; return false; }
     const std::string text = "keyframe " + std::to_string(900000000ULL + seq) + "\n";
-    const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
-    if (fd < 0) { *err = std::string(tmp) + ": " + std::strerror(errno); return false; }
-    const bool wrote = fchmod(fd, 0644) == 0 && write(fd, text.data(), text.size()) == (ssize_t)text.size();
-    const int werr = errno;
-    if (close(fd) != 0 || !wrote) {
-        *err = std::string(tmp) + ": " + std::strerror(wrote ? errno : werr);
-        unlink(tmp);
-        return false;
-    }
-    if (rename(tmp, path) != 0) {
-        *err = std::string(path) + ": " + std::strerror(errno);
-        unlink(tmp);
-        return false;
-    }
-    return true;
+    unlinkat(dir, tmp, 0);
+    const int fd = openat(dir, tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+    bool ok = fd >= 0 && fchmod(fd, 0644) == 0 && write(fd, text.data(), text.size()) == (ssize_t)text.size();
+    if (!ok) *err = std::string(tmp) + ": " + std::strerror(errno);
+    if (fd >= 0 && close(fd) != 0 && ok) { *err = std::string(tmp) + ": " + std::strerror(errno); ok = false; }
+    if (ok && renameat(dir, tmp, dir, "request") != 0) { *err = std::string("request: ") + std::strerror(errno); ok = false; }
+    if (!ok && fd >= 0) unlinkat(dir, tmp, 0);
+    close(dir);
+    return ok;
 }
+
+// The part of the phone's picture its map is in (view_area.h), from the files Maps on cluster's CarPlay patch
+// writes; each read again only when it is another file.
+class MapView {
+public:
+    void look()
+    {
+        std::string text;
+        if (changed(MAP_LAYOUT_DIR "/carplay.session", &session_stamp_, &text)) {
+            mytube::ViewSession s;
+            if (mytube::parse_view_session(text, &s)) session_ = s;
+        }
+        if (changed(MAP_LAYOUT_DIR "/carplay.active", &active_stamp_, &text)) active_ = mytube::parse_view_active(text);
+        // the areas are the carplay's that declared them, while it runs (the files may go before it does)
+        const mytube::ViewArea *a = runs() ? mytube::view_area(session_, active_) : nullptr;
+        woc::SourceArea now;
+        if (a) {
+            now.seq_w = session_.stream_w, now.seq_h = session_.stream_h;
+            now.x = a->x, now.y = a->y, now.w = a->w, now.h = a->h;
+        }
+        area_ = now;
+    }
+    const woc::SourceArea &area() const { return area_; }
+
+private:
+    struct Stamp {
+        ino_t ino = 0;
+        off_t size = -1;
+        int64_t ns = 0;
+        bool operator==(const Stamp &o) const { return ino == o.ino && size == o.size && ns == o.ns; }
+    };
+    static bool changed(const char *path, Stamp *last, std::string *text)
+    {
+        struct stat st;
+        if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) return false;
+        Stamp now;
+        now.ino = st.st_ino, now.size = st.st_size;
+        now.ns = (int64_t)st.st_mtim.tv_sec * 1000000000 + st.st_mtim.tv_nsec;
+        if (now == *last) return false;
+        *last = now;
+        *text = slurp(path, 4u << 20);
+        return true;
+    }
+    bool runs() const
+    {
+        return session_.pid > 0 && slurp((MAP_PROC "/" + std::to_string(session_.pid) + "/comm").c_str(), 64) == "carplay\n";
+    }
+    mytube::ViewSession session_;
+    int active_ = -1;
+    Stamp session_stamp_, active_stamp_;
+    woc::SourceArea area_;
+};
 }
 
 int main()
@@ -302,6 +375,13 @@ int main()
     bool damaged = false, kfFolder = keyframe_folder();
     Clock::time_point damagedAt;
     mytube::KeyframeAsk keyframes;
+    MapView view;
+    auto nextView = Clock::now();
+    std::string saidView;
+    const auto lookView = [&]() {
+        nextView = Clock::now() + std::chrono::milliseconds(500);
+        view.look();   // (the decoder gets it with each access unit)
+    };
     const auto t0 = Clock::now();
     const auto msOf = [&](Clock::time_point t) { return (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(t - t0).count(); };
     uint64_t lostPackets = 0;
@@ -340,6 +420,7 @@ int main()
             streamSps |= type == 7;
             pps |= type == 8;
             idr |= type == 5;
+            if (type == 7) lookView();        // a new stream: its areas before its first picture
             if (type == 5) damaged = false;   // a keyframe: whatever a loss smudged is drawn again
             if (au.size() + n + 4 > woc::RtpH264::kMaxFuBytes) drop = true;
             if (!drop) {
@@ -350,6 +431,7 @@ int main()
         }
         if (!drop && !au.empty()) {
             if (!initialized) initialized = decoder.init("/dev/dri/renderD128", width, height, false, false, &err, false);
+            if (initialized) decoder.set_area(view.area());
             if (!initialized) { failure = "decoder-init-failed"; failed = true; }
             else if (!decoder.feed(au.data(), au.size(), picture, &err, true)) {
                 ++decodeErrors;
@@ -358,6 +440,11 @@ int main()
                     std::fprintf(stderr, "map decode: %s\n", err.c_str());
                     lastWarning = Clock::now();
                 }
+            }
+            // the decoder gave the sequence up: it waits for the next SPS, so for a keyframe
+            if (initialized && !failed && streamSps && !decoder.decoding() && !damaged) {
+                damaged = true;
+                damagedAt = Clock::now();
             }
         }
         au.clear();
@@ -382,6 +469,7 @@ int main()
             firstOfStream = false;
         }
         now = Clock::now();
+        if (now >= nextView) lookView();
         // A keyframe from the phone while the picture needs one: after a loss (settled: a new stream's
         // jump comes with its IDR), or when no SPS came at all (joined after the stream's start).
         if (got || now >= nextStatus) {
@@ -428,6 +516,15 @@ int main()
                 : !live ? "no-stream"
                 : !streamSps && now - streamStart >= kNoKeyframe ? "no-keyframe"
                 : "decoding";
+            const uint32_t sw = decoder.source_w(), sh = decoder.source_h();
+            const woc::SourceArea &a = view.area();
+            const std::string src = sw ? std::to_string(sw) + "x" + std::to_string(sh) : "?";
+            const std::string part = !sw ? "?" : !a.applies(sw, sh) ? "whole"
+                : std::to_string(a.w) + "x" + std::to_string(a.h) + "-" + std::to_string(a.x) + "-" + std::to_string(a.y);
+            if (sw && src + part != saidView) {
+                std::fprintf(stderr, "map: the phone's picture %s, the map in it %s\n", src.c_str(), part.c_str());
+                saidView = src + part;
+            }
             std::string status = std::string("state=") + state + " packets=" + std::to_string(source.packets()) +
                 " nal=" + std::to_string(rtp.stats().nals) + " sps=" + std::to_string(sps) +
                 " pps=" + std::to_string(pps) + " idr=" + std::to_string(idr) +
@@ -435,7 +532,7 @@ int main()
                 " rejoins=" + std::to_string(rejoins) + " ki=" + coding + " woc=" + woc +
                 " wocpk=" + std::to_string(wocPackets) + " lost=" + std::to_string(lostPackets) +
                 " drop=" + std::to_string(queue.dropped()) + " kf=" + (kfFolder ? std::to_string(keyframes.count()) : "off") +
-                " wocmap=" + wocMap + " wocwhy=" + wocWhy + " wocver=" + wocVer;
+                " wocmap=" + wocMap + " wocwhy=" + wocWhy + " wocver=" + wocVer + " src=" + src + " view=" + part;
             if (status != lastStatus) { report(status); lastStatus = status; }
             // the daemon's directory came (or came back) after the line was written: write it again
             else if (access(status_file, F_OK) != 0) publish(status);

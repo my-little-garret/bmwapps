@@ -784,6 +784,13 @@ async function appFrames() {
                     fs.writeFileSync(mapStatus, v20('showing', 'lost=12 drop=3 kf=2 wocmap=idle wocwhy=bmw-route wocver=0.17.1') + '\n');
                     await until(() => said.some((m) => /^central display map: lost/.test(m)), 7000, 'Maps on cluster\'s change in the log');
                     assert.ok(said.some((m) => /the cluster's map \(Maps on cluster\): idle, BMW navigation guides a route/.test(m)), said.join(' | '));
+                    // (0.1.28, service 0.1.21) the phone's picture and the map's part of it, when they change
+                    said.length = 0;
+                    fs.writeFileSync(mapStatus, v20('showing', 'lost=12 drop=3 kf=2 wocmap=idle wocwhy=bmw-route wocver=0.20.0 src=1920x720 view=1088x480-0-0') + '\n');
+                    await until(() => said.some((m) => /^central display map: lost/.test(m)), 7000, 'the phone\'s picture in the log');
+                    assert.ok(said.some((m) => /2 keyframe requests, the phone's picture 1920x720 \(the map in it: 1088x480-0-0\); /.test(m)), said.join(' | '));
+                    fs.writeFileSync(mapStatus, v20('showing', 'lost=12 drop=3 kf=2 wocmap=idle wocwhy=bmw-route wocver=0.17.1') + '\n');
+                    await sleep(5600); await hu.loopFn();
                     said.length = 0;
                     fs.writeFileSync(mapStatus, v20('showing', 'lost=14 drop=3 kf=2 wocmap=idle wocwhy=bmw-route wocver=0.17.1') + '\n');
                     await sleep(5600); await hu.loopFn();
